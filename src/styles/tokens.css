@@ -1,0 +1,132 @@
+/* Design tokens aligned with prototypes-v2 industrial dark theme */
+:root {
+  color-scheme: dark;
+
+  /* Surface hierarchy */
+  --color-bg: #0b1118;
+  --color-bar: #101823;
+  --color-panel: #131d29;
+  --color-panel-alt: #0f1924;
+  --color-raised: #1b2838;
+  --color-field: #0f1722;
+  --color-scene: #141a21;
+  --color-selected: #173142;
+
+  /* Borders */
+  --color-border: #273748;
+  --color-border-hi: #39526a;
+
+  /* Typography */
+  --color-text: #e7eef5;
+  --color-secondary: #a9b8c8;
+  --color-muted: #7e90a4;
+  --color-dim: #52657a;
+
+  /* Brand & semantic accents */
+  --color-accent: #64d2c7;
+  --color-accent-ink: #0c2728;
+  --color-accent-bg: #153639;
+  --color-accent-bd: #31696b;
+
+  --color-warning: #f0b429;
+  --color-warn-bg: #2d2515;
+  --color-warn-bd: #634f25;
+
+  --color-danger: #df5a64;
+  --color-danger-ink: #f4b2b8;
+  --color-danger-bg: #2b1c22;
+  --color-danger-bd: #6d3944;
+
+  /* ROS scene semantic colors (mirrors src/config/themeConfig.ts) */
+  --color-ros-cloud: #4694f0;
+  --color-ros-global-path: #e66b35;
+  --color-ros-local-path: #22b58b;
+  --color-ros-cost-low: #8bb1db;
+  --color-ros-cost-high: #2f527c;
+  --color-ros-axis-x: #e67e7e;
+  --color-ros-axis-y: #8bc99f;
+  --color-ros-axis-z: #74a8e6;
+
+  /* Typography families */
+  --font-sans: 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'DejaVu Sans Mono', ui-monospace, SFMono-Regular, monospace;
+
+  /* Radii */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-pill: 999px;
+
+  /* Layout metrics */
+  --topbar-height: 56px;
+  --topbar-height-compact: 52px;
+  --footer-height: 24px;
+  --panel-gap: 8px;
+  --teleop-col-width: 236px;
+  --layers-col-width: 220px;
+  --left-merged-width: 244px;
+  --task-col-width: 276px;
+  --task-rail-width: 34px;
+  --topic-bar-height: 36px;
+  --topic-panel-height: 224px;
+
+  /* Z-index scale */
+  --z-hud: 10;
+  --z-pip: 20;
+  --z-drawer-backdrop: 40;
+  --z-drawer: 45;
+  --z-modal-backdrop: 60;
+  --z-modal: 65;
+  --z-popover: 75;
+  --z-tooltip: 90;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+/* Custom slim dark scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--color-border);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-border-hi);
+}

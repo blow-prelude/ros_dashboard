@@ -1,0 +1,285 @@
+/**
+ * Core frontend data contracts.
+ * Phase 1 uses MockRobotDataSource; Phase 2 plugs in LiveRobotDataSource against the exact same interfaces.
+ */
+
+export type DataMode = 'mock' | 'live';
+export type ConnectionStatus = 'connected' | 'disconnected';
+export type ChassisType = 'differential' | 'omnidirectional';
+export type FixedFrameId = 'map' | 'odom' | 'base_link';
+
+export interface RobotCapabilities {
+  canTeleop: boolean;
+  supportsStrafe: boolean;
+  canNavigate: boolean;
+  canMapping: boolean;
+  canSaveMap: boolean;
+  hardMaxVx: number;
+  hardMaxVy: number;
+  hardMaxWz: number;
+  disabledReasons: {
+    navigate: string;
+    mapping: string;
+    saveMap: string;
+  };
+}
+
+export interface DeviceProfile {
+  id: string;
+  name: string;
+  ip: string;
+  chassisType: ChassisType;
+  chassisLabel: string;
+  domainId: number;
+  agentReady: boolean;
+  description: string;
+  capabilities: RobotCapabilities;
+}
+
+export interface HardwareMetrics {
+  cpuPercent: number;
+  memoryUsedGb: number;
+  memoryTotalGb: number;
+  cpuTempC: number | null;
+  updatedAt: number;
+  freshness: 'fresh' | 'stale' | 'unavailable';
+  sourceLabel: string;
+}
+
+export interface Pose2D {
+  x: number;
+  y: number;
+  yawRad: number;
+  frameId: string;
+}
+
+export interface Quaternion {
+  x: number;
+  y: number;
+  z: number;
+  w: number;
+}
+
+export interface Twist2D {
+  vx: number;
+  vy: number;
+  wz: number;
+}
+
+export interface TfEdge {
+  parentFrame: string;
+  childFrame: string;
+  x: number;
+  y: number;
+  z: number;
+  yawRad: number;
+  isStatic: boolean;
+}
+
+export interface OccupancyGridData {
+  frameId: string;
+  resolution: number;
+  width: number;
+  height: number;
+  origin: Pose2D;
+  /** Standard ROS occupancy values: -1 unknown, 0 free, 100 occupied; costmap: 0..100 */
+  data: Int8Array;
+}
+
+export interface PointCloudData {
+  frameId: string;
+  pointCount: number;
+  /** Packed [x0, y0, z0, x1, y1, z1, ...] in meters */
+  positions: Float32Array;
+}
+
+export interface PathData {
+  frameId: string;
+  points: readonly [number, number, number][];
+}
+
+export interface SceneBoxObstacle {
+  id: string;
+  label?: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  zHeight: number;
+  kind: 'wall' | 'rack';
+}
+
+export interface SceneSnapshot {
+  sceneName: string;
+  bounds: { width: number; height: number };
+  obstacles: readonly SceneBoxObstacle[];
+  tfEdges: readonly TfEdge[];
+  occupancyGrids: Readonly<Record<string, OccupancyGridData>>;
+  pointClouds: Readonly<Record<string, PointCloudData>>;
+  paths: Readonly<Record<string, PathData>>;
+  localPath: PathData;
+}
+
+/** Standard ROS 2 nav_msgs/msg/Odometry structure */
+export interface Ros2OdometryMessage {
+  header: {
+    stamp: { sec: number; nanosec: number };
+    frame_id: string;
+  };
+  child_frame_id: string;
+  pose: {
+    pose: {
+      position: { x: number; y: number; z: number };
+      orientation: Quaternion;
+    };
+    covariance: string;
+  };
+  twist: {
+    twist: {
+      linear: { x: number; y: number; z: number };
+      angular: { x: number; y: number; z: number };
+    };
+    covariance: string;
+  };
+}
+
+export type TopicHealth = 'active' | 'no_data' | 'type_mismatch' | 'missing_tf';
+
+export interface TopicMeta {
+  name: string;
+  messageType: string;
+  hz: number;
+  frameId?: string;
+  status: TopicHealth;
+  note?: string;
+}
+
+export type LayerKind =
+  | 'robot_model'
+  | 'tf'
+  | 'pointcloud'
+  | 'occupancy_map'
+  | 'costmap'
+  | 'path'
+  | 'image_projection';
+
+interface BaseLayerConfig {
+  id: string;
+  kind: LayerKind;
+  label: string;
+  visible: boolean;
+}
+
+export interface RobotModelLayerConfig extends BaseLayerConfig {
+  kind: 'robot_model';
+  modelName: string;
+  opacity: number;
+}
+
+export interface TfLayerConfig extends BaseLayerConfig {
+  kind: 'tf';
+  axisLength: number;
+  showLabels: boolean;
+}
+
+export interface PointCloudLayerConfig extends BaseLayerConfig {
+  kind: 'pointcloud';
+  topic: string;
+  pointSize: number;
+  color: string;
+  opacity: number;
+}
+
+export interface OccupancyMapLayerConfig extends BaseLayerConfig {
+  kind: 'occupancy_map';
+  topic: string;
+  opacity: number;
+}
+
+export interface CostmapLayerConfig extends BaseLayerConfig {
+  kind: 'costmap';
+  variant: 'global' | 'local';
+  topic: string;
+  opacity: number;
+}
+
+export interface PathLayerConfig extends BaseLayerConfig {
+  kind: 'path';
+  topic: string;
+  lineWidth: number;
+  showLocalPath: boolean;
+}
+
+export interface ImageProjectionLayerConfig extends BaseLayerConfig {
+  kind: 'image_projection';
+  topic: string;
+  calibrated: boolean;
+  opacity: number;
+}
+
+export type LayerConfig =
+  | RobotModelLayerConfig
+  | TfLayerConfig
+  | PointCloudLayerConfig
+  | OccupancyMapLayerConfig
+  | CostmapLayerConfig
+  | PathLayerConfig
+  | ImageProjectionLayerConfig;
+
+export type TeleopActionId =
+  | 'turnLeft'
+  | 'forward'
+  | 'turnRight'
+  | 'strafeLeft'
+  | 'stop'
+  | 'strafeRight'
+  | 'backward';
+
+export type TeleopKeyMap = Record<TeleopActionId, string>;
+
+export interface TeleopSpeedLimits {
+  maxVx: number;
+  maxVy: number;
+  maxWz: number;
+}
+
+export interface TeleopSettings {
+  keyMap: TeleopKeyMap;
+  limits: TeleopSpeedLimits;
+}
+
+export interface ManualConnectionDraft {
+  ip: string;
+  port: number;
+  domainId: number;
+  discoveryMode: 'subnet' | 'mdns';
+  rosBridge: 'rosbridge' | 'foxglove_bridge' | 'agent_binary';
+  videoChannel: 'go2rtc_webrtc' | 'ros_compressed';
+}
+
+export interface RobotDataSource {
+  readonly mode: DataMode;
+  listDevices(): readonly DeviceProfile[];
+  connect(deviceId: string): boolean;
+  disconnect(): void;
+  getStatus(): ConnectionStatus;
+  getActiveDevice(): DeviceProfile | null;
+  getCurrentPose(): Pose2D;
+  getCurrentTwist(): Twist2D;
+  getHardwareSnapshot(): HardwareMetrics;
+  getSceneSnapshot(): SceneSnapshot;
+  getTopics(): readonly TopicMeta[];
+  getLatestTopicMessage(topicName: string): unknown;
+
+  subscribeStatus(cb: (status: ConnectionStatus, device: DeviceProfile | null) => void): () => void;
+  subscribeHardware(cb: (metrics: HardwareMetrics) => void): () => void;
+  subscribePose(cb: (pose: Pose2D, twist: Twist2D) => void): () => void;
+  subscribeTopicMessage(topicName: string, cb: (payload: unknown) => void): () => void;
+
+  /** Demo-only control surface; kept separate from future Phase 3 live control contracts */
+  demoControls: {
+    setTwist(twist: Twist2D): void;
+    applyInitialPose(pose: Pose2D): void;
+  };
+  dispose(): void;
+}

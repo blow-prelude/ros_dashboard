@@ -1,0 +1,271 @@
+import { create } from 'zustand';
+import {
+  DEMO_CAMERA_SOURCES,
+  MAPPING_MODE_CATALOG,
+  PERSISTENCE_CONFIG,
+  WORKBENCH_BREAKPOINTS,
+} from '@/config/workbenchConfig';
+import type {
+  FixedFrameId,
+  LayerConfig,
+  ManualConnectionDraft,
+  Pose2D,
+  TeleopSettings,
+} from '@/data/contracts';
+import { WAREHOUSE_BLUEPRINT } from '@/data/demoFixtures';
+import { DEFAULT_TELEOP_SETTINGS } from '@/features/teleop/teleopConfig';
+import { loadPersistedPrefs, savePersistedPrefs } from '@/app/persistence';
+
+export type ViewportTool = 'pan' | 'rotate' | 'zoom' | 'pick_initial' | 'pick_goal';
+export type ViewMode = '3d' | '2d';
+export type LeftMergedTab = 'layers' | 'teleop';
+export type DrawerPanel = 'none' | 'teleop' | 'layers' | 'tasks';
+export type LayoutTier = 'wide' | 'laptop' | 'narrow';
+
+export function resolveLayoutTier(widthPx: number): LayoutTier {
+  if (widthPx >= WORKBENCH_BREAKPOINTS.wideMinPx) return 'wide';
+  if (widthPx >= WORKBENCH_BREAKPOINTS.laptopMinPx) return 'laptop';
+  return 'narrow';
+}
+
+export interface WorkbenchUiState {
+  // Layout & panels
+  layoutTier: LayoutTier;
+  leftTab: LeftMergedTab;
+  taskPanelOpen: boolean;
+  topicInspectorOpen: boolean;
+  activeDrawer: DrawerPanel;
+  pipVideoOpen: boolean;
+  pipVideoPaused: boolean;
+  pipVideoExpandedModal: boolean;
+  selectedCameraId: string;
+
+  // Modals
+  connectionModalOpen: boolean;
+  teleopSettingsModalOpen: boolean;
+
+  // Viewport & camera controls
+  viewMode: ViewMode;
+  activeTool: ViewportTool;
+  followRobot: boolean;
+  cameraResetSeq: number;
+  cameraZoomDelta: { seq: number; direction: 1 | -1 };
+
+  // Layers & spatial reference
+  fixedFrame: FixedFrameId;
+  layers: LayerConfig[];
+  selectedLayerId: string;
+
+  // Teleop (enabled is NEVER persisted)
+  teleopEnabled: boolean;
+  teleopSettings: TeleopSettings;
+
+  // Connection manual draft (demo draft only)
+  manualDraft: ManualConnectionDraft;
+
+  // Task drafts (independent of 2D/3D viewport mode)
+  initialPoseDraft: Pose2D;
+  goalPoseDraft: Pose2D;
+  mappingMode: '2d' | '3d';
+  selectedSlamId: string;
+  selectedPlannerId: string;
+
+  // Actions
+  syncLayoutTier: (widthPx: number) => void;
+  setLeftTab: (tab: LeftMergedTab) => void;
+  setTaskPanelOpen: (open: boolean) => void;
+  setTopicInspectorOpen: (open: boolean) => void;
+  setActiveDrawer: (drawer: DrawerPanel) => void;
+  setPipVideoOpen: (open: boolean) => void;
+  setPipVideoPaused: (paused: boolean) => void;
+  setPipVideoExpandedModal: (open: boolean) => void;
+  setSelectedCameraId: (cameraId: string) => void;
+
+  setConnectionModalOpen: (open: boolean) => void;
+  setTeleopSettingsModalOpen: (open: boolean) => void;
+
+  setViewMode: (mode: ViewMode) => void;
+  setActiveTool: (tool: ViewportTool) => void;
+  setFollowRobot: (follow: boolean) => void;
+  triggerCameraReset: () => void;
+  triggerCameraZoom: (direction: 1 | -1) => void;
+
+  setFixedFrame: (frame: FixedFrameId) => void;
+  setSelectedLayerId: (layerId: string) => void;
+  toggleLayerVisibility: (layerId: string) => void;
+  updateLayer: <T extends LayerConfig>(layerId: string, patch: Partial<T>) => void;
+
+  setTeleopEnabled: (enabled: boolean) => void;
+  saveTeleopSettings: (settings: TeleopSettings) => void;
+  resetTeleopSettings: () => void;
+
+  saveManualDraft: (draft: ManualConnectionDraft) => void;
+
+  setInitialPoseDraft: (pose: Pose2D) => void;
+  setGoalPoseDraft: (pose: Pose2D) => void;
+  setMappingMode: (mode: '2d' | '3d') => void;
+  setSelectedSlamId: (id: string) => void;
+  setSelectedPlannerId: (id: string) => void;
+}
+
+const initialPrefs = loadPersistedPrefs();
+const initialWidth = typeof window !== 'undefined' ? window.innerWidth : 1920;
+const initialTier = resolveLayoutTier(initialWidth);
+
+function persistSubset(state: WorkbenchUiState): void {
+  savePersistedPrefs({
+    version: PERSISTENCE_CONFIG.schemaVersion,
+    fixedFrame: state.fixedFrame,
+    layers: state.layers,
+    teleopSettings: state.teleopSettings,
+    manualDraft: state.manualDraft,
+  });
+}
+
+export const useUiStore = create<WorkbenchUiState>((set, get) => ({
+  layoutTier: initialTier,
+  leftTab: 'layers',
+  taskPanelOpen: initialTier === 'wide',
+  topicInspectorOpen: false,
+  activeDrawer: 'none',
+  pipVideoOpen: initialTier === 'wide',
+  pipVideoPaused: false,
+  pipVideoExpandedModal: false,
+  selectedCameraId: DEMO_CAMERA_SOURCES[0].id,
+
+  connectionModalOpen: false,
+  teleopSettingsModalOpen: false,
+
+  viewMode: '3d',
+  activeTool: 'pan',
+  followRobot: false,
+  cameraResetSeq: 0,
+  cameraZoomDelta: { seq: 0, direction: 1 },
+
+  fixedFrame: initialPrefs.fixedFrame,
+  layers: initialPrefs.layers,
+  selectedLayerId: 'pointcloud',
+
+  teleopEnabled: false,
+  teleopSettings: initialPrefs.teleopSettings,
+
+  manualDraft: initialPrefs.manualDraft,
+
+  initialPoseDraft: { ...WAREHOUSE_BLUEPRINT.initialRobotPose },
+  goalPoseDraft: { ...WAREHOUSE_BLUEPRINT.defaultGoalPose },
+  mappingMode: '2d',
+  selectedSlamId: MAPPING_MODE_CATALOG['2d'].slamAlgorithms[0].id,
+  selectedPlannerId: MAPPING_MODE_CATALOG['2d'].navPlanners[0].id,
+
+  syncLayoutTier: (widthPx) => {
+    const nextTier = resolveLayoutTier(widthPx);
+    const prevTier = get().layoutTier;
+    if (nextTier === prevTier) return;
+    set({
+      layoutTier: nextTier,
+      taskPanelOpen: nextTier === 'wide',
+      pipVideoOpen: nextTier === 'wide',
+      activeDrawer: 'none',
+    });
+  },
+
+  setLeftTab: (leftTab) => set({ leftTab }),
+  setTaskPanelOpen: (taskPanelOpen) => set({ taskPanelOpen }),
+  setTopicInspectorOpen: (topicInspectorOpen) => set({ topicInspectorOpen }),
+  setActiveDrawer: (activeDrawer) => set({ activeDrawer }),
+  setPipVideoOpen: (pipVideoOpen) => set({ pipVideoOpen }),
+  setPipVideoPaused: (pipVideoPaused) => set({ pipVideoPaused }),
+  setPipVideoExpandedModal: (pipVideoExpandedModal) => set({ pipVideoExpandedModal }),
+  setSelectedCameraId: (selectedCameraId) => set({ selectedCameraId }),
+
+  setConnectionModalOpen: (open) =>
+    set((s) => ({
+      connectionModalOpen: open,
+      // Opening any modal forces teleop disabled for safety
+      teleopEnabled: open ? false : s.teleopEnabled,
+    })),
+
+  setTeleopSettingsModalOpen: (open) =>
+    set((s) => ({
+      teleopSettingsModalOpen: open,
+      teleopEnabled: open ? false : s.teleopEnabled,
+    })),
+
+  setViewMode: (viewMode) =>
+    set((s) => ({
+      viewMode,
+      // Rotation tool is disabled in 2D top-down view
+      activeTool: viewMode === '2d' && s.activeTool === 'rotate' ? 'pan' : s.activeTool,
+    })),
+
+  setActiveTool: (activeTool) => set({ activeTool }),
+  setFollowRobot: (followRobot) => set({ followRobot }),
+  triggerCameraReset: () => set((s) => ({ cameraResetSeq: s.cameraResetSeq + 1 })),
+  triggerCameraZoom: (direction) =>
+    set((s) => ({ cameraZoomDelta: { seq: s.cameraZoomDelta.seq + 1, direction } })),
+
+  setFixedFrame: (fixedFrame) => {
+    set({ fixedFrame });
+    persistSubset(get());
+  },
+
+  setSelectedLayerId: (selectedLayerId) => set({ selectedLayerId }),
+
+  toggleLayerVisibility: (layerId) => {
+    set((s) => ({
+      layers: s.layers.map((layer) =>
+        layer.id === layerId
+          ? layer.kind === 'image_projection' && !layer.calibrated
+            ? layer
+            : { ...layer, visible: !layer.visible }
+          : layer,
+      ),
+    }));
+    persistSubset(get());
+  },
+
+  updateLayer: (layerId, patch) => {
+    set((s) => ({
+      layers: s.layers.map((layer) =>
+        layer.id === layerId ? ({ ...layer, ...patch } as LayerConfig) : layer,
+      ),
+    }));
+    persistSubset(get());
+  },
+
+  setTeleopEnabled: (teleopEnabled) => set({ teleopEnabled }),
+
+  saveTeleopSettings: (teleopSettings) => {
+    set({ teleopSettings });
+    persistSubset(get());
+  },
+
+  resetTeleopSettings: () => {
+    set({
+      teleopSettings: {
+        keyMap: { ...DEFAULT_TELEOP_SETTINGS.keyMap },
+        limits: { ...DEFAULT_TELEOP_SETTINGS.limits },
+      },
+    });
+    persistSubset(get());
+  },
+
+  saveManualDraft: (manualDraft) => {
+    set({ manualDraft });
+    persistSubset(get());
+  },
+
+  setInitialPoseDraft: (initialPoseDraft) => set({ initialPoseDraft }),
+  setGoalPoseDraft: (goalPoseDraft) => set({ goalPoseDraft }),
+
+  setMappingMode: (mappingMode) => {
+    const spec = MAPPING_MODE_CATALOG[mappingMode];
+    set({
+      mappingMode,
+      selectedSlamId: spec.slamAlgorithms[0].id,
+      selectedPlannerId: spec.navPlanners[0].id,
+    });
+  },
+  setSelectedSlamId: (selectedSlamId) => set({ selectedSlamId }),
+  setSelectedPlannerId: (selectedPlannerId) => set({ selectedPlannerId }),
+}));

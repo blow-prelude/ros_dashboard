@@ -1,0 +1,148 @@
+import {
+  Box,
+  Crosshair,
+  MapPin,
+  Move,
+  PanelRight,
+  RotateCcw,
+  RotateCw,
+  Search,
+  Target,
+} from 'lucide-react';
+import { useUiStore, type ViewportTool } from '@/app/uiStore';
+
+/**
+ * Scene toolbar strictly manages viewport navigation, view projection (2D/3D), and map pose picking.
+ * "保存地图" is intentionally omitted here and unified inside the right TaskPanel.
+ */
+export function SceneToolbar() {
+  const layoutTier = useUiStore((s) => s.layoutTier);
+  const viewMode = useUiStore((s) => s.viewMode);
+  const activeTool = useUiStore((s) => s.activeTool);
+  const followRobot = useUiStore((s) => s.followRobot);
+  const taskPanelOpen = useUiStore((s) => s.taskPanelOpen);
+
+  const setViewMode = useUiStore((s) => s.setViewMode);
+  const setActiveTool = useUiStore((s) => s.setActiveTool);
+  const setFollowRobot = useUiStore((s) => s.setFollowRobot);
+  const triggerCameraReset = useUiStore((s) => s.triggerCameraReset);
+  const setTaskPanelOpen = useUiStore((s) => s.setTaskPanelOpen);
+
+  const cameraTools: ReadonlyArray<{
+    id: ViewportTool;
+    label: string;
+    icon: typeof Move;
+    disabled?: boolean;
+  }> = [
+    { id: 'pan', label: '平移', icon: Move },
+    { id: 'rotate', label: '旋转', icon: RotateCw, disabled: viewMode === '2d' },
+    { id: 'zoom', label: '缩放', icon: Search },
+  ];
+
+  return (
+    <div className="wb-toolbar" role="toolbar" aria-label="场景视角与选点工具栏">
+      <div className="wb-toolbar-group">
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12.5 }}>
+          <Box size={15} color="var(--color-accent)" />
+          场景
+        </span>
+        <div className="wb-vdiv" style={{ height: 20 }} />
+
+        {cameraTools.map(({ id, label, icon: Icon, disabled }) => (
+          <button
+            key={id}
+            type="button"
+            className="wb-btn wb-btn-sm"
+            data-active={activeTool === id}
+            disabled={disabled}
+            onClick={() => setActiveTool(id)}
+          >
+            <Icon size={13} />
+            {label}
+          </button>
+        ))}
+
+        <button
+          type="button"
+          className="wb-btn wb-btn-sm"
+          onClick={triggerCameraReset}
+          title="复位相机到默认视角"
+        >
+          <RotateCcw size={13} />
+          复位
+        </button>
+
+        <div className="wb-vdiv" style={{ height: 20 }} />
+
+        <button
+          type="button"
+          className="wb-btn wb-btn-sm"
+          data-active={activeTool === 'pick_initial'}
+          onClick={() => setActiveTool(activeTool === 'pick_initial' ? 'pan' : 'pick_initial')}
+        >
+          <Target size={13} />
+          设置初始位姿
+        </button>
+
+        <button
+          type="button"
+          className="wb-btn wb-btn-sm"
+          data-active={activeTool === 'pick_goal'}
+          onClick={() => setActiveTool(activeTool === 'pick_goal' ? 'pan' : 'pick_goal')}
+        >
+          <MapPin size={13} />
+          导航目标点
+        </button>
+      </div>
+
+      <div className="wb-toolbar-group">
+        <div
+          className="wb-segmented"
+          style={{ width: 92 }}
+          role="group"
+          aria-label="2D 俯视与 3D 透视切换（独立于建图模式）"
+        >
+          <button
+            type="button"
+            className="wb-segmented-btn wb-mono"
+            style={{ height: 22 }}
+            data-active={viewMode === '2d'}
+            onClick={() => setViewMode('2d')}
+          >
+            2D
+          </button>
+          <button
+            type="button"
+            className="wb-segmented-btn wb-mono"
+            style={{ height: 22 }}
+            data-active={viewMode === '3d'}
+            onClick={() => setViewMode('3d')}
+          >
+            3D
+          </button>
+        </div>
+
+        <button
+          type="button"
+          className="wb-btn wb-btn-sm"
+          data-active={followRobot}
+          onClick={() => setFollowRobot(!followRobot)}
+        >
+          <Crosshair size={13} />
+          跟随机器人
+        </button>
+
+        {layoutTier !== 'narrow' && !taskPanelOpen && (
+          <button
+            type="button"
+            className="wb-btn wb-btn-sm"
+            onClick={() => setTaskPanelOpen(true)}
+          >
+            <PanelRight size={13} />
+            展开任务栏
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}

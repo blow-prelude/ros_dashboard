@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ROS 2 网页机器人工作台 · 产品原型 v2</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1118;
+      --panel: #131d29;
+      --border: #273748;
+      --text: #e7eef5;
+      --muted: #93a4b8;
+      --accent: #64d2c7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 28px 32px 64px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Noto Sans CJK SC", system-ui, -apple-system, sans-serif;
+      line-height: 1.6;
+    }
+    header {
+      max-width: 1440px;
+      margin: 0 auto 28px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+    h1 { margin: 0 0 6px; font-size: 24px; }
+    .sub { margin: 0; color: var(--muted); font-size: 14px; }
+    .nav { display: flex; gap: 8px; flex-wrap: wrap; }
+    .nav a {
+      color: var(--text);
+      text-decoration: none;
+      font-size: 13px;
+      padding: 6px 12px;
+      border-radius: 6px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+    }
+    .nav a:hover { border-color: var(--accent); color: var(--accent); }
+    main { max-width: 1440px; margin: 0 auto; display: grid; gap: 28px; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .card-head {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .card-head h2 { margin: 0 0 4px; font-size: 17px; }
+    .card-head p { margin: 0; font-size: 13px; color: var(--muted); }
+    .links { display: flex; align-items: center; gap: 10px; }
+    .pill {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 12px;
+      padding: 3px 9px;
+      border-radius: 5px;
+      background: #0f1722;
+      border: 1px solid var(--border);
+      color: var(--accent);
+    }
+    .links a {
+      color: var(--text);
+      text-decoration: none;
+      font-size: 12.5px;
+      padding: 5px 11px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #1b2838;
+    }
+    .links a:hover { border-color: var(--accent); color: var(--accent); }
+    .preview { display: block; padding: 14px; background: #090e14; }
+    .preview img { width: 100%; height: auto; display: block; border-radius: 6px; border: 1px solid #1e2c3b; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>ROS 2 网页机器人工作台 · 产品原型 v2</h1>
+      <p class="sub">依据 ros2-workbench-plan-v2.md 重新绘制 · 全部为示例数据，未连接真实机器人</p>
+    </div>
+    <nav class="nav">
+      <a href="#01-workbench-3d-wide">01 大屏 3D 主界面</a>
+      <a href="#02-laptop-2d-topics">02 笔记本 2D 与话题</a>
+      <a href="#03-teleop-settings">03 遥控齿轮设置</a>
+      <a href="#04-device-connection">04 连接与备选通道</a>
+      <a href="../ros2-workbench-plan-v2.md">查看 v2 方案文档</a>
+    </nav>
+  </header>
+  <main>
+    <section class="card" id="01-workbench-3d-wide">
+      <div class="card-head">
+        <div>
+          <h2>01 · 大屏 3D 工作台主视图</h2>
+          <p>1920×1080 展开态：56px 精简顶栏、U/I/O/J/K/L/M 键盘遥控（差速过滤 J/L + 总开关旁齿轮）、视频画中画、图像图层仅限 3D 标定投影、保存地图统一收口右侧任务栏、底部话题默认折叠。</p>
+        </div>
+        <div class="links">
+          <span class="pill">1920 × 1080</span>
+          <a href="01-workbench-3d-wide.png" target="_blank">打开 PNG</a>
+          <a href="01-workbench-3d-wide.svg" target="_blank">打开 SVG 矢量</a>
+        </div>
+      </div>
+      <a class="preview" href="01-workbench-3d-wide.png" target="_blank">
+        <img src="01-workbench-3d-wide.png" alt="01 · 大屏 3D 工作台主视图" loading="lazy" />
+      </a>
+    </section>
+    <section class="card" id="02-laptop-2d-topics">
+      <div class="card-head">
+        <div>
+          <h2>02 · 笔记本屏 2D 选点与话题检查</h2>
+          <p>1440×900 适配态：左侧合并为[显示图层 | 键盘遥控] Tab、右侧任务栏收起为窄边栏、画中画收起为药丸，为 2D 导航选点留出宽敞画布，底部展开标准 ROS 2 Odometry JSON。</p>
+        </div>
+        <div class="links">
+          <span class="pill">1440 × 900</span>
+          <a href="02-laptop-2d-topics.png" target="_blank">打开 PNG</a>
+          <a href="02-laptop-2d-topics.svg" target="_blank">打开 SVG 矢量</a>
+        </div>
+      </div>
+      <a class="preview" href="02-laptop-2d-topics.png" target="_blank">
+        <img src="02-laptop-2d-topics.png" alt="02 · 笔记本屏 2D 选点与话题检查" loading="lazy" />
+      </a>
+    </section>
+    <section class="card" id="03-teleop-settings">
+      <div class="card-head">
+        <div>
+          <h2>03 · 键盘遥控齿轮设置（改键与限速）</h2>
+          <p>点击遥控总开关旁齿轮图标打开：自定义 7 个动作键位绑定（含冲突检测与恢复默认）、独立设置线速度/角速度上限，并清晰提示差速底盘平移过滤与后端安全限幅。</p>
+        </div>
+        <div class="links">
+          <span class="pill">1920 × 1080</span>
+          <a href="03-teleop-settings.png" target="_blank">打开 PNG</a>
+          <a href="03-teleop-settings.svg" target="_blank">打开 SVG 矢量</a>
+        </div>
+      </div>
+      <a class="preview" href="03-teleop-settings.png" target="_blank">
+        <img src="03-teleop-settings.png" alt="03 · 键盘遥控齿轮设置（改键与限速）" loading="lazy" />
+      </a>
+    </section>
+    <section class="card" id="04-device-connection">
+      <div class="card-head">
+        <div>
+          <h2>04 · 设备连接与二期主选/备选通道</h2>
+          <p>展示受控子网探测（主选）与 mDNS 广播发现（备选）、虚拟差速/全向车列表，以及二期可选 ROS 数据桥（rosbridge / foxglove_bridge）与视频通道（go2rtc / ROS 图像话题）。</p>
+        </div>
+        <div class="links">
+          <span class="pill">1920 × 1080</span>
+          <a href="04-device-connection.png" target="_blank">打开 PNG</a>
+          <a href="04-device-connection.svg" target="_blank">打开 SVG 矢量</a>
+        </div>
+      </div>
+      <a class="preview" href="04-device-connection.png" target="_blank">
+        <img src="04-device-connection.png" alt="04 · 设备连接与二期主选/备选通道" loading="lazy" />
+      </a>
+    </section>
+  </main>
+</body>
+</html>
