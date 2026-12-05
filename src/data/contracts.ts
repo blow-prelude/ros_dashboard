@@ -6,7 +6,7 @@
 export type DataMode = 'mock' | 'live';
 export type ConnectionStatus = 'connected' | 'disconnected';
 export type ChassisType = 'differential' | 'omnidirectional';
-export type FixedFrameId = 'map' | 'odom' | 'base_link';
+export type FixedFrameId = 'map' | 'odom' | 'base_link' | 'camera_init' | 'body' | 'base';
 
 export interface RobotCapabilities {
   canTeleop: boolean;
@@ -66,6 +66,11 @@ export interface Twist2D {
   wz: number;
 }
 
+export interface Transform3D {
+  translation: readonly [number, number, number];
+  rotation: Quaternion;
+}
+
 export interface TfEdge {
   parentFrame: string;
   childFrame: string;
@@ -74,6 +79,8 @@ export interface TfEdge {
   z: number;
   yawRad: number;
   isStatic: boolean;
+  rotation?: Quaternion;
+  stampNs?: bigint;
 }
 
 export interface OccupancyGridData {
@@ -86,16 +93,30 @@ export interface OccupancyGridData {
   data: Int8Array;
 }
 
+export interface TomogramSliceMeta {
+  index: number;
+  start: number;
+  count: number;
+  heightRange: readonly [number, number];
+}
+
 export interface PointCloudData {
   frameId: string;
   pointCount: number;
   /** Packed [x0, y0, z0, x1, y1, z1, ...] in meters */
   positions: Float32Array;
+  stampNs?: bigint;
+  scalars?: Float32Array;
+  scalarRange?: readonly [number, number];
+  scalarKind?: 'intensity' | 'height' | 'cost';
+  slices?: readonly TomogramSliceMeta[];
 }
 
 export interface PathData {
   frameId: string;
   points: readonly [number, number, number][];
+  colors?: Float32Array;
+  stampNs?: bigint;
 }
 
 export interface SceneBoxObstacle {
@@ -152,6 +173,7 @@ export interface TopicMeta {
   frameId?: string;
   status: TopicHealth;
   note?: string;
+  warning?: string;
 }
 
 export type LayerKind =
@@ -180,12 +202,16 @@ export interface TfLayerConfig extends BaseLayerConfig {
   kind: 'tf';
   axisLength: number;
   showLabels: boolean;
+  frameWhitelist?: readonly string[];
 }
 
 export interface PointCloudLayerConfig extends BaseLayerConfig {
   kind: 'pointcloud';
   topic: string;
   pointSize: number;
+  colorMode?: 'flat' | 'axis_z' | 'intensity' | 'traversability';
+  sliceIndex?: number;
+  decaySec?: number;
   color: string;
   opacity: number;
 }
@@ -208,6 +234,11 @@ export interface PathLayerConfig extends BaseLayerConfig {
   topic: string;
   lineWidth: number;
   showLocalPath: boolean;
+  preserveZ?: boolean;
+  color?: string;
+  zBias?: number;
+  useVertexColor?: boolean;
+  showArrows?: boolean;
 }
 
 export interface ImageProjectionLayerConfig extends BaseLayerConfig {
@@ -270,6 +301,13 @@ export interface RobotDataSource {
   getSceneSnapshot(): SceneSnapshot;
   getTopics(): readonly TopicMeta[];
   getLatestTopicMessage(topicName: string): unknown;
+
+  setLayerTopics?(topics: readonly string[]): void;
+  getLiveTransform?(target: string, source: string, stampNs?: bigint): Transform3D | undefined;
+  getLiveFrameStatus?(target: string, frame: string): 'online' | 'unpublished' | 'unavailable';
+  subscribeTopics?(notify: () => void): () => void;
+  getConnectionMessage?(): string;
+  reloadMap?(): void;
 
   subscribeStatus(cb: (status: ConnectionStatus, device: DeviceProfile | null) => void): () => void;
   subscribeHardware(cb: (metrics: HardwareMetrics) => void): () => void;

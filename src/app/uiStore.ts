@@ -14,7 +14,8 @@ import type {
 } from '@/data/contracts';
 import { WAREHOUSE_BLUEPRINT } from '@/data/demoFixtures';
 import { DEFAULT_TELEOP_SETTINGS } from '@/features/teleop/teleopConfig';
-import { loadPersistedPrefs, savePersistedPrefs } from '@/app/persistence';
+import { WORKBENCH_PRESETS, type PresetId } from '@/config/presetRegistry';
+import { loadPersistedPrefs, savePersistedPrefs, type PresetPreferences } from '@/app/persistence';
 
 export type ViewportTool = 'pan' | 'rotate' | 'zoom' | 'pick_initial' | 'pick_goal';
 export type ViewMode = '3d' | '2d';
@@ -52,6 +53,8 @@ export interface WorkbenchUiState {
   cameraZoomDelta: { seq: number; direction: 1 | -1 };
 
   // Layers & spatial reference
+  presetId: PresetId;
+  layersByPreset: Record<PresetId, PresetPreferences>;
   fixedFrame: FixedFrameId;
   layers: LayerConfig[];
   selectedLayerId: string;
@@ -90,6 +93,7 @@ export interface WorkbenchUiState {
   triggerCameraReset: () => void;
   triggerCameraZoom: (direction: 1 | -1) => void;
 
+  setPresetId: (presetId: PresetId) => void;
   setFixedFrame: (frame: FixedFrameId) => void;
   setSelectedLayerId: (layerId: string) => void;
   toggleLayerVisibility: (layerId: string) => void;
@@ -115,6 +119,8 @@ const initialTier = resolveLayoutTier(initialWidth);
 function persistSubset(state: WorkbenchUiState): void {
   savePersistedPrefs({
     version: PERSISTENCE_CONFIG.schemaVersion,
+    presetId: state.presetId,
+    layersByPreset: state.layersByPreset,
     fixedFrame: state.fixedFrame,
     layers: state.layers,
     teleopSettings: state.teleopSettings,
@@ -142,9 +148,11 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
   cameraResetSeq: 0,
   cameraZoomDelta: { seq: 0, direction: 1 },
 
+  presetId: initialPrefs.presetId,
+  layersByPreset: initialPrefs.layersByPreset,
   fixedFrame: initialPrefs.fixedFrame,
   layers: initialPrefs.layers,
-  selectedLayerId: 'pointcloud',
+  selectedLayerId: initialPrefs.layers.find(({ kind }) => kind === 'pointcloud')?.id ?? '',
 
   teleopEnabled: false,
   teleopSettings: initialPrefs.teleopSettings,
@@ -204,7 +212,24 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
   triggerCameraZoom: (direction) =>
     set((s) => ({ cameraZoomDelta: { seq: s.cameraZoomDelta.seq + 1, direction } })),
 
+  setPresetId: (presetId) => {
+    const current = get();
+    if (presetId === current.presetId) return;
+    const layersByPreset = { ...current.layersByPreset, [current.presetId]: {
+      fixedFrame: current.fixedFrame, layers: current.layers,
+    } };
+    const { fixedFrame, layers } = layersByPreset[presetId];
+    set({
+      presetId, layersByPreset, fixedFrame, layers,
+      selectedLayerId: layers.find(({ kind }) => kind === 'pointcloud')?.id ?? '',
+      activeTool: 'pan', followRobot: false, teleopEnabled: false,
+      cameraResetSeq: current.cameraResetSeq + 1,
+    });
+    persistSubset(get());
+  },
+
   setFixedFrame: (fixedFrame) => {
+    if (!WORKBENCH_PRESETS[get().presetId].fixedFrames.some(({ id }) => id === fixedFrame)) return;
     set({ fixedFrame });
     persistSubset(get());
   },

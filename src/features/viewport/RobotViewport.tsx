@@ -15,6 +15,8 @@ import { AlertTriangle, Crosshair, Map as MapIcon, MapPin, Minus, Plus, Target }
 import { useUiStore } from '@/app/uiStore';
 import { SCENE_THEME } from '@/config/themeConfig';
 import { CAMERA_PRESETS, LAYER_Z_OFFSETS } from '@/config/workbenchConfig';
+import { A2W_CAMERA_PRESETS } from '@/config/a2wViewportConfig';
+import { A2W_PRESETS } from '@/config/unitreeA2wConfig';
 import type {
   CostmapLayerConfig,
   OccupancyMapLayerConfig,
@@ -44,6 +46,7 @@ import { TfRenderer } from '@/features/viewport/renderers/TfRenderer';
 import { PathRenderer } from '@/features/viewport/renderers/PathRenderer';
 import { PoseDraftMarker } from '@/features/viewport/renderers/PoseDraftMarker';
 import { VideoPipWindow } from '@/features/video/VideoPipWindow';
+import { LiveScene } from '@/features/viewport/LiveScene';
 
 function detectWebGLSupport(): boolean {
   if (typeof window === 'undefined' || typeof document === 'undefined') return false;
@@ -76,9 +79,12 @@ class CanvasErrorBoundary extends Component<
 
 interface CameraRigProps {
   poseRef: MutableRefObject<Pose2D>;
+  liveScene?: boolean;
 }
 
-function CameraRig({ poseRef }: CameraRigProps) {
+function CameraRig({ poseRef, liveScene = false }: CameraRigProps) {
+  const source = useDataSource();
+  const presets = liveScene ? A2W_CAMERA_PRESETS : CAMERA_PRESETS;
   const controlsRef = useRef<OrbitControlsImpl>(null);
   const { camera } = useThree();
   const viewMode = useUiStore((s) => s.viewMode);
@@ -88,18 +94,18 @@ function CameraRig({ poseRef }: CameraRigProps) {
   const cameraResetSeq = useUiStore((s) => s.cameraResetSeq);
   const cameraZoomDelta = useUiStore((s) => s.cameraZoomDelta);
 
-  const isPicking = activeTool === 'pick_initial' || activeTool === 'pick_goal';
+  const isPicking = !liveScene && (activeTool === 'pick_initial' || activeTool === 'pick_goal');
 
   // Sync camera up vector & reset preset whenever viewMode or reset signal changes
   useEffect(() => {
     const controls = controlsRef.current;
     if (viewMode === '2d') {
       camera.up.set(0, 1, 0);
-      const [px, py, pz] = CAMERA_PRESETS.orthographic2d.position;
-      const [tx, ty, tz] = CAMERA_PRESETS.orthographic2d.target;
+      const [px, py, pz] = presets.orthographic2d.position;
+      const [tx, ty, tz] = presets.orthographic2d.target;
       camera.position.set(px, py, pz);
       if ('zoom' in camera) {
-        (camera as THREE.OrthographicCamera).zoom = CAMERA_PRESETS.orthographic2d.defaultZoom;
+        (camera as THREE.OrthographicCamera).zoom = presets.orthographic2d.defaultZoom;
         camera.updateProjectionMatrix();
       }
       if (controls) {
@@ -108,15 +114,15 @@ function CameraRig({ poseRef }: CameraRigProps) {
       }
     } else {
       camera.up.set(0, 0, 1);
-      const [px, py, pz] = CAMERA_PRESETS.perspective3d.position;
-      const [tx, ty, tz] = CAMERA_PRESETS.perspective3d.target;
+      const [px, py, pz] = presets.perspective3d.position;
+      const [tx, ty, tz] = presets.perspective3d.target;
       camera.position.set(px, py, pz);
       if (controls) {
         controls.target.set(tx, ty, tz);
         controls.update();
       }
     }
-  }, [camera, viewMode, cameraResetSeq]);
+  }, [camera, viewMode, cameraResetSeq, presets]);
 
   // Apply toolbar +/- zoom button steps
   useEffect(() => {
@@ -124,14 +130,14 @@ function CameraRig({ poseRef }: CameraRigProps) {
     const controls = controlsRef.current;
     const factor =
       cameraZoomDelta.direction > 0
-        ? CAMERA_PRESETS.zoomStepFactor
-        : 1 / CAMERA_PRESETS.zoomStepFactor;
+        ? presets.zoomStepFactor
+        : 1 / presets.zoomStepFactor;
 
     if (viewMode === '2d' && 'zoom' in camera) {
       const ortho = camera as THREE.OrthographicCamera;
       ortho.zoom = Math.min(
-        CAMERA_PRESETS.orthographic2d.maxZoom,
-        Math.max(CAMERA_PRESETS.orthographic2d.minZoom, ortho.zoom * factor),
+        presets.orthographic2d.maxZoom,
+        Math.max(presets.orthographic2d.minZoom, ortho.zoom * factor),
       );
       ortho.updateProjectionMatrix();
       controls?.update();
@@ -147,15 +153,18 @@ function CameraRig({ poseRef }: CameraRigProps) {
         controls.update();
       }
     }
-  }, [camera, cameraZoomDelta, viewMode]);
+  }, [camera, cameraZoomDelta, viewMode, presets]);
 
   useFrame(() => {
     if (!followRobot || !controlsRef.current) return;
-    const targetX = fixedFrame === 'base_link' ? 0 : poseRef.current.x;
-    const targetY = fixedFrame === 'base_link' ? 0 : poseRef.current.y;
+    const body = liveScene && (source.getLiveTransform?.(fixedFrame, 'base')
+      ?? source.getLiveTransform?.(fixedFrame, 'body'));
+    if (liveScene && !body) return;
+    const targetX = body ? body.translation[0] : fixedFrame === 'base_link' ? 0 : poseRef.current.x;
+    const targetY = body ? body.translation[1] : fixedFrame === 'base_link' ? 0 : poseRef.current.y;
     const controls = controlsRef.current;
-    const dx = (targetX - controls.target.x) * CAMERA_PRESETS.followLerpFactor;
-    const dy = (targetY - controls.target.y) * CAMERA_PRESETS.followLerpFactor;
+    const dx = (targetX - controls.target.x) * presets.followLerpFactor;
+    const dy = (targetY - controls.target.y) * presets.followLerpFactor;
     controls.target.x += dx;
     controls.target.y += dy;
     camera.position.x += dx;
@@ -175,19 +184,19 @@ function CameraRig({ poseRef }: CameraRigProps) {
       {viewMode === '3d' ? (
         <PerspectiveCamera
           makeDefault
-          position={[...CAMERA_PRESETS.perspective3d.position]}
-          fov={CAMERA_PRESETS.perspective3d.fov}
-          near={CAMERA_PRESETS.perspective3d.near}
-          far={CAMERA_PRESETS.perspective3d.far}
+          position={[...presets.perspective3d.position]}
+          fov={presets.perspective3d.fov}
+          near={presets.perspective3d.near}
+          far={presets.perspective3d.far}
           up={[0, 0, 1]}
         />
       ) : (
         <OrthographicCamera
           makeDefault
-          position={[...CAMERA_PRESETS.orthographic2d.position]}
-          zoom={CAMERA_PRESETS.orthographic2d.defaultZoom}
+          position={[...presets.orthographic2d.position]}
+          zoom={presets.orthographic2d.defaultZoom}
           near={0.1}
-          far={200}
+          far={liveScene ? A2W_CAMERA_PRESETS.orthographic2d.far : 200}
           up={[0, 1, 0]}
         />
       )}
@@ -204,7 +213,7 @@ function CameraRig({ poseRef }: CameraRigProps) {
           MIDDLE: THREE.MOUSE.DOLLY,
           RIGHT: viewMode === '3d' ? THREE.MOUSE.ROTATE : THREE.MOUSE.PAN,
         }}
-        maxPolarAngle={Math.PI * 0.48}
+        maxPolarAngle={viewMode === '2d' ? Math.PI : Math.PI * 0.48}
         minDistance={3}
         maxDistance={90}
       />
@@ -467,7 +476,9 @@ function RosSceneContent({ poseRef, sceneSnapshot, isOmnidirectional }: RosScene
 
 export function RobotViewport() {
   const source = useDataSource();
-  const { device } = useDeviceStatus();
+  const { device, status } = useDeviceStatus();
+  const presetId = useUiStore((state) => state.presetId);
+  const liveScene = source.mode === 'live' || presetId !== 'default';
   const poseRef = useRef<Pose2D>(source.getCurrentPose());
   const [webglLost, setWebglLost] = useState(false);
 
@@ -480,19 +491,24 @@ export function RobotViewport() {
   const triggerCameraReset = useUiStore((s) => s.triggerCameraReset);
 
   const webglAvailable = useMemo(() => detectWebGLSupport(), []);
-  const sceneSnapshot = useMemo(() => source.getSceneSnapshot(), [source]);
+  const demoSnapshot = useMemo(() => source.mode === 'mock' ? source.getSceneSnapshot() : null, [source]);
+  const sceneName = liveScene
+    ? A2W_PRESETS[presetId === 'default' ? 'a2w_navigation' : presetId].label
+    : demoSnapshot?.sceneName;
 
   // High-frequency pose subscription writes directly into poseRef (zero React re-renders!)
   useEffect(() => {
+    if (liveScene) return undefined;
+    poseRef.current = source.getCurrentPose();
     return source.subscribePose((nextPose) => {
       poseRef.current = nextPose;
     });
-  }, [source]);
+  }, [liveScene, source]);
 
   // Escape cancels pose picking
   useEffect(() => {
     const isPicking = activeTool === 'pick_initial' || activeTool === 'pick_goal';
-    if (!isPicking) return undefined;
+    if (!isPicking || liveScene) return undefined;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setActiveTool('pan');
@@ -500,13 +516,13 @@ export function RobotViewport() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTool, setActiveTool]);
+  }, [activeTool, liveScene, setActiveTool]);
 
   const pathLayer = layers.find((l): l is PathLayerConfig => l.kind === 'path');
-  const activePath = pathLayer ? sceneSnapshot.paths[pathLayer.topic] : undefined;
+  const activePath = pathLayer ? demoSnapshot?.paths[pathLayer.topic] : undefined;
   const pathLengthM = activePath ? computePathLength(activePath.points).toFixed(1) : '0.0';
 
-  const isPicking = activeTool === 'pick_initial' || activeTool === 'pick_goal';
+  const isPicking = !liveScene && (activeTool === 'pick_initial' || activeTool === 'pick_goal');
 
   const fallbackView = (
     <div
@@ -524,7 +540,7 @@ export function RobotViewport() {
           当前环境不支持 WebGL 或渲染上下文已丢失
         </div>
         <div className="wb-hint">
-          其余硬件监控、遥控模拟、话题检查器与任务草稿功能仍可正常使用；如需三维预览，请启用浏览器硬件加速并刷新页面。
+          话题检查器仍可使用。请启用浏览器硬件加速并刷新页面以恢复三维预览。
         </div>
       </div>
     </div>
@@ -549,11 +565,18 @@ export function RobotViewport() {
               gl.domElement.addEventListener('webglcontextlost', handleLost, false);
             }}
           >
-            <RosSceneContent
-              poseRef={poseRef}
-              sceneSnapshot={sceneSnapshot}
-              isOmnidirectional={device?.chassisType === 'omnidirectional'}
-            />
+            {liveScene ? (
+              <>
+                <CameraRig poseRef={poseRef} liveScene />
+                <LiveScene key={presetId} />
+              </>
+            ) : demoSnapshot && (
+              <RosSceneContent
+                poseRef={poseRef}
+                sceneSnapshot={demoSnapshot}
+                isOmnidirectional={device?.chassisType === 'omnidirectional'}
+              />
+            )}
           </Canvas>
         </CanvasErrorBoundary>
       ) : (
@@ -564,10 +587,10 @@ export function RobotViewport() {
       <div className="wb-viewport-hud-tl">
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 11.5 }}>
           <MapIcon size={14} color="var(--color-accent)" />
-          <span>{sceneSnapshot.sceneName}</span>
+          <span>{sceneName}</span>
         </div>
         <div className="wb-mono wb-hint" style={{ marginTop: 2 }}>
-          frame: {fixedFrame} · 0.10 m/px · Z-up 分层防闪烁
+          frame: {fixedFrame} · {liveScene ? 'ROS Z-up' : '0.10 m/px · Z-up 分层防闪烁'}
         </div>
       </div>
 
@@ -590,7 +613,7 @@ export function RobotViewport() {
       <div className="wb-viewport-hud-tr">
         <span className="wb-badge">{viewMode === '2d' ? '2D 俯视' : '3D 透视'}</span>
         <span className="wb-badge" data-tone="warning">
-          示例数据
+          {liveScene ? (source.mode === 'live' && status === 'connected' ? '真机只读' : '等待真机数据') : '示例数据'}
         </span>
       </div>
 
@@ -623,7 +646,19 @@ export function RobotViewport() {
       </div>
 
       {/* HUD: Bottom-left legend */}
-      <div className="wb-viewport-legend">
+      {liveScene ? (
+        <div className="wb-viewport-legend" style={{ maxWidth: 'calc(100% - 24px)' }}>
+          <div className="wb-legend-row">
+            {layers.map((layer) => layer.visible && (layer.kind === 'pointcloud' || layer.kind === 'path') && (
+              <span key={layer.id} className="wb-legend-item">
+                <span style={{ width: 9, height: 3, background: layer.kind === 'pointcloud' && layer.colorMode === 'traversability'
+                  ? 'var(--color-ros-traversability-mid)' : layer.color }} />
+                {layer.label}
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : <div className="wb-viewport-legend">
         <div className="wb-legend-row">
           <span className="wb-legend-item">
             <span
@@ -659,10 +694,10 @@ export function RobotViewport() {
           </span>
           <span className="wb-hint">未知区域透明不着色</span>
         </div>
-      </div>
+      </div>}
 
       {/* Floating PiP Simulated Camera Window */}
-      <VideoPipWindow />
+      {!liveScene && <VideoPipWindow />}
     </div>
   );
 }

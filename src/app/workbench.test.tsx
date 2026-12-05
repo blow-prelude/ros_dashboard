@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { useUiStore } from '@/app/uiStore';
 import { MockRobotDataSource } from '@/data/mockSource';
@@ -23,6 +23,7 @@ describe('Workbench Phase 1 integration', () => {
         keyMap: { ...DEFAULT_TELEOP_SETTINGS.keyMap },
         limits: { ...DEFAULT_TELEOP_SETTINGS.limits },
       },
+      presetId: 'default',
       layers: createDefaultLayers(),
       fixedFrame: 'map',
     });
@@ -104,6 +105,37 @@ describe('Workbench Phase 1 integration', () => {
     await user.click(within(dialog).getByRole('button', { name: /保存设置/ }));
 
     expect(useUiStore.getState().teleopSettings.keyMap.forward).toBe('w');
+    source.dispose();
+  });
+
+  it('isolates A2W presets and forwards demand for visible live topics only', async () => {
+    const user = userEvent.setup();
+    const mock = new MockRobotDataSource('rover-01');
+    const subscribeLayers = vi.fn();
+    const source = Object.assign(mock, { setLayerTopics: subscribeLayers });
+    render(<App dataSource={source} />);
+
+    const presets = screen.getByLabelText('配置预设');
+    await user.selectOptions(presets, 'a2w_mapping');
+    expect(screen.getByLabelText('固定坐标系')).toHaveValue('camera_init');
+    expect(subscribeLayers).toHaveBeenLastCalledWith(['/fast_lio/cloud_registered', '/path']);
+    expect(screen.getByRole('button', { name: '设置初始位姿' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '导航目标点' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '保存地图' })).toBeDisabled();
+
+    await user.click(screen.getByLabelText('切换图层 FAST-LIO 去畸变点云 显隐'));
+    expect(subscribeLayers).toHaveBeenLastCalledWith(['/path']);
+
+    await user.selectOptions(presets, 'a2w_navigation');
+    expect(screen.getByLabelText('固定坐标系')).toHaveValue('map');
+    expect(subscribeLayers).toHaveBeenLastCalledWith([
+      'asset://pcd', 'asset://tomogram', '/pct_path', '/local_planner/optimal_path',
+    ]);
+    await user.selectOptions(presets, 'a2w_mapping');
+    expect(screen.getByLabelText('切换图层 FAST-LIO 去畸变点云 显隐')).not.toBeChecked();
+
+    await user.selectOptions(presets, 'default');
+    expect(screen.getByLabelText('切换图层 点云 显隐')).toBeChecked();
     source.dispose();
   });
 

@@ -31,7 +31,7 @@ export const SIMULATION_CONFIG = {
 
 export const PERSISTENCE_CONFIG = {
   storageKey: 'ros_workbench_prefs_v1',
-  schemaVersion: 1,
+  schemaVersion: 2,
 } as const;
 
 export const NETWORK_VALIDATION = {

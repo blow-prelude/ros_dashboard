@@ -16,3 +16,7 @@ __pycache__/
 
 .claude/
 .vscode/
+
+# 控制台保存的原始离线地图
+/data/a2w/maps/
+/data/a2w/tomogram/

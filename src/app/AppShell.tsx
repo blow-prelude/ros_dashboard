@@ -1,3 +1,4 @@
+import { useDataSource } from '@/data/useDataSource';
 import { useEffect } from 'react';
 import { ChevronLeft, Map as MapIcon, MapPin, Play, Save } from 'lucide-react';
 import { useUiStore } from '@/app/uiStore';
@@ -13,6 +14,14 @@ import { TopicInspector } from '@/features/topics/TopicInspector';
 import { TaskPanel } from '@/features/tasks/TaskPanel';
 
 export function AppShell() {
+  const source = useDataSource();
+  const isLive = source.mode === 'live';
+  const layers = useUiStore((s) => s.layers);
+
+  useEffect(() => {
+    const topics = layers.flatMap((layer) => layer.visible && 'topic' in layer ? [layer.topic] : []);
+    source.setLayerTopics?.(topics);
+  }, [source, layers]);
   const layoutTier = useUiStore((s) => s.layoutTier);
   const leftTab = useUiStore((s) => s.leftTab);
   const taskPanelOpen = useUiStore((s) => s.taskPanelOpen);
@@ -171,11 +180,11 @@ export function AppShell() {
 
       <footer className="wb-footer">
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span className="wb-status-dot" data-status="disconnected" style={{ width: 6, height: 6 }} />
-          <span>{PHASE_NOTICES.demoFooter}</span>
+          {!isLive && <span className="wb-status-dot" data-status="disconnected" style={{ width: 6, height: 6 }} />}
+          <span>{isLive ? 'Unitree A2W · 只读监看' : PHASE_NOTICES.demoFooter}</span>
           <span className="wb-mono">Fixed frame: {fixedFrame} · 单位 m / rad / °</span>
         </div>
-        <span className="wb-mono">ROS Console Phase 1 · {tierLabel}</span>
+        <span className="wb-mono">ROS Console {isLive ? 'Phase 2' : 'Phase 1'} · {tierLabel}</span>
       </footer>
 
       {/* Global Dialogs */}

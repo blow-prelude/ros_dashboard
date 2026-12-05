@@ -20,7 +20,8 @@ function formatClock(epochMs: number): string {
 
 export function TopStatusBar() {
   const source = useDataSource();
-  const { status, device, hardware } = useDeviceStatus();
+  const isLive = source.mode === 'live';
+  const { status, device, hardware, message } = useDeviceStatus();
   const layoutTier = useUiStore((s) => s.layoutTier);
   const activeDrawer = useUiStore((s) => s.activeDrawer);
   const setActiveDrawer = useUiStore((s) => s.setActiveDrawer);
@@ -91,6 +92,12 @@ export function TopStatusBar() {
           </>
         )}
 
+        {isLive ? (
+          <div className="wb-device-select-wrap" title={message} role="status">
+            <span className="wb-status-dot" data-status={status} />
+            <span>Unitree A2W · {status === 'connected' ? '已连接' : '未连接'}</span>
+          </div>
+        ) : (
         <div className="wb-device-select-wrap" title="切换内置虚拟演示设备或断开会话">
           <span className="wb-status-dot" data-status={status} />
           <select
@@ -109,6 +116,7 @@ export function TopStatusBar() {
             <option value="__disconnect__">断开演示会话</option>
           </select>
         </div>
+        )}
 
         <button
           type="button"
@@ -119,7 +127,7 @@ export function TopStatusBar() {
           {isNarrow ? '连接' : '连接管理'}
         </button>
 
-        {!isNarrow && (
+        {!isNarrow && !isLive && (
           <button
             type="button"
             className="wb-domain-chip"
@@ -132,7 +140,7 @@ export function TopStatusBar() {
         )}
       </div>
 
-      {!isNarrow && (
+      {!isNarrow && !isLive && (
         <div className="wb-topbar-metrics" aria-label="整机硬件监控指标">
           <div className="wb-metric" data-stale={isStale}>
             <Cpu size={15} color="var(--color-secondary)" />
@@ -174,9 +182,9 @@ export function TopStatusBar() {
 
       <div className="wb-topbar-right">
         <span className="wb-badge" data-tone="warning">
-          {PHASE_NOTICES.demoBadge}
+          {isLive ? '真机 · 只读' : PHASE_NOTICES.demoBadge}
         </span>
-        {isWide && (
+        {isWide && !isLive && (
           <span className="wb-timestamp">
             {formatClock(hardware.updatedAt)} · {hardware.sourceLabel}
           </span>

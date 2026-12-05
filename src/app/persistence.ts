@@ -6,7 +6,8 @@ import type {
   TeleopActionId,
   TeleopSettings,
 } from '@/data/contracts';
-import { createDefaultLayers } from '@/features/layers/layerConfig';
+import { isPresetId, PRESET_IDS, WORKBENCH_PRESETS, type PresetId } from '@/config/presetRegistry';
+import { A2W_DECAY_OPTIONS, A2W_TOPIC_CHOICES } from '@/config/unitreeA2wConfig';
 import {
   clampTeleopLimits,
   DEFAULT_TELEOP_SETTINGS,
@@ -19,10 +20,15 @@ import {
  * Only safe UI preferences are persisted.
  * Teleop enabled state, non-zero velocities, active tasks, and live connection states are NEVER persisted.
  */
-export interface PersistedWorkbenchPrefs {
-  version: number;
+export interface PresetPreferences {
   fixedFrame: FixedFrameId;
   layers: LayerConfig[];
+}
+
+export interface PersistedWorkbenchPrefs extends PresetPreferences {
+  version: number;
+  presetId: PresetId;
+  layersByPreset: Record<PresetId, PresetPreferences>;
   teleopSettings: TeleopSettings;
   manualDraft: ManualConnectionDraft;
 }
@@ -62,8 +68,8 @@ function sanitizeTeleopSettings(raw: unknown): TeleopSettings {
   return { keyMap: safeKeyMap, limits };
 }
 
-function sanitizeLayers(raw: unknown): LayerConfig[] {
-  const defaults = createDefaultLayers();
+function sanitizeLayers(presetId: PresetId, raw: unknown): LayerConfig[] {
+  const defaults = WORKBENCH_PRESETS[presetId].createLayers();
   if (!Array.isArray(raw)) return defaults;
 
   const byId = new Map<string, Record<string, unknown>>();
@@ -78,9 +84,12 @@ function sanitizeLayers(raw: unknown): LayerConfig[] {
     if (!saved || saved.kind !== def.kind) return def;
 
     const visible = typeof saved.visible === 'boolean' ? saved.visible : def.visible;
+    const topic = (fallback: string) => typeof saved.topic === 'string'
+      && (presetId === 'default' || (A2W_TOPIC_CHOICES[def.id] ?? [fallback]).includes(saved.topic))
+      ? saved.topic : fallback;
     switch (def.kind) {
       case 'robot_model':
-        return { ...def, visible, opacity: typeof saved.opacity === 'number' ? saved.opacity : def.opacity };
+        return { ...def, visible: presetId === 'default' && visible, opacity: typeof saved.opacity === 'number' ? saved.opacity : def.opacity };
       case 'tf':
         return {
           ...def,
@@ -92,7 +101,14 @@ function sanitizeLayers(raw: unknown): LayerConfig[] {
         return {
           ...def,
           visible,
-          topic: typeof saved.topic === 'string' ? saved.topic : def.topic,
+          topic: topic(def.topic),
+          colorMode: saved.colorMode === 'flat' || saved.colorMode === 'axis_z'
+            || saved.colorMode === 'intensity' || saved.colorMode === 'traversability' ? saved.colorMode : def.colorMode,
+          sliceIndex: typeof saved.sliceIndex === 'number' && Number.isSafeInteger(saved.sliceIndex)
+            && saved.sliceIndex >= 0 ? saved.sliceIndex : def.sliceIndex,
+          decaySec: def.decaySec !== undefined
+            ? A2W_DECAY_OPTIONS.find((option) => option === saved.decaySec) ?? def.decaySec
+            : undefined,
           pointSize: typeof saved.pointSize === 'number' ? saved.pointSize : def.pointSize,
           color: typeof saved.color === 'string' ? saved.color : def.color,
           opacity: typeof saved.opacity === 'number' ? saved.opacity : def.opacity,
@@ -101,21 +117,21 @@ function sanitizeLayers(raw: unknown): LayerConfig[] {
         return {
           ...def,
           visible,
-          topic: typeof saved.topic === 'string' ? saved.topic : def.topic,
+          topic: topic(def.topic),
           opacity: typeof saved.opacity === 'number' ? saved.opacity : def.opacity,
         };
       case 'costmap':
         return {
           ...def,
           visible,
-          topic: typeof saved.topic === 'string' ? saved.topic : def.topic,
+          topic: topic(def.topic),
           opacity: typeof saved.opacity === 'number' ? saved.opacity : def.opacity,
         };
       case 'path':
         return {
           ...def,
           visible,
-          topic: typeof saved.topic === 'string' ? saved.topic : def.topic,
+          topic: topic(def.topic),
           lineWidth: typeof saved.lineWidth === 'number' ? saved.lineWidth : def.lineWidth,
           showLocalPath: typeof saved.showLocalPath === 'boolean' ? saved.showLocalPath : def.showLocalPath,
         };
@@ -145,47 +161,52 @@ function sanitizeManualDraft(raw: unknown): ManualConnectionDraft {
   };
 }
 
+function sanitizePreset(presetId: PresetId, raw: unknown): PresetPreferences {
+  const preset = WORKBENCH_PRESETS[presetId];
+  const saved = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+  const fixedFrame = preset.fixedFrames.find((option) => option.id === saved.fixedFrame)?.id ?? preset.fixedFrame;
+  return { fixedFrame, layers: sanitizeLayers(presetId, saved.layers) };
+}
+
+function preferencesByPreset(raw?: Record<string, unknown>): Record<PresetId, PresetPreferences> {
+  const slots = raw?.layersByPreset;
+  const saved = slots && typeof slots === 'object' ? slots as Record<string, unknown> : {};
+  return Object.fromEntries(PRESET_IDS.map((id) => [
+    id, sanitizePreset(id, saved[id] ?? (id === 'default' ? raw : undefined)),
+  ])) as Record<PresetId, PresetPreferences>;
+}
+
 export function loadPersistedPrefs(): PersistedWorkbenchPrefs {
-  const fallback: PersistedWorkbenchPrefs = {
-    version: PERSISTENCE_CONFIG.schemaVersion,
-    fixedFrame: 'map',
-    layers: createDefaultLayers(),
-    teleopSettings: {
-      keyMap: { ...DEFAULT_TELEOP_SETTINGS.keyMap },
-      limits: { ...DEFAULT_TELEOP_SETTINGS.limits },
-    },
-    manualDraft: { ...DEFAULT_MANUAL_DRAFT },
-  };
-
-  if (typeof window === 'undefined' || !window.localStorage) {
-    return fallback;
-  }
-
+  let saved: Record<string, unknown> = {};
   try {
-    const rawText = window.localStorage.getItem(PERSISTENCE_CONFIG.storageKey);
-    if (!rawText) return fallback;
-    const parsed = JSON.parse(rawText) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== 'object') return fallback;
-
-    const fixedFrame: FixedFrameId =
-      parsed.fixedFrame === 'odom' || parsed.fixedFrame === 'base_link' ? parsed.fixedFrame : 'map';
-
-    return {
-      version: PERSISTENCE_CONFIG.schemaVersion,
-      fixedFrame,
-      layers: sanitizeLayers(parsed.layers),
-      teleopSettings: sanitizeTeleopSettings(parsed.teleopSettings),
-      manualDraft: sanitizeManualDraft(parsed.manualDraft),
-    };
+    const rawText = typeof window === 'undefined' ? null : window.localStorage.getItem(PERSISTENCE_CONFIG.storageKey);
+    const parsed: unknown = rawText ? JSON.parse(rawText) : null;
+    if (parsed && typeof parsed === 'object') saved = parsed as Record<string, unknown>;
   } catch {
-    return fallback;
+    // A corrupt preference or unavailable browser storage falls back to defaults.
   }
+
+  const presetId = isPresetId(saved.presetId) ? saved.presetId : 'default';
+  const layersByPreset = preferencesByPreset(saved);
+  return {
+    version: PERSISTENCE_CONFIG.schemaVersion,
+    presetId,
+    layersByPreset,
+    ...layersByPreset[presetId],
+    teleopSettings: sanitizeTeleopSettings(saved.teleopSettings),
+    manualDraft: sanitizeManualDraft(saved.manualDraft),
+  };
 }
 
 export function savePersistedPrefs(prefs: PersistedWorkbenchPrefs): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    window.localStorage.setItem(PERSISTENCE_CONFIG.storageKey, JSON.stringify(prefs));
+    const { version, presetId, layersByPreset, manualDraft, teleopSettings } = prefs;
+    window.localStorage.setItem(PERSISTENCE_CONFIG.storageKey, JSON.stringify({
+      version, presetId, layersByPreset: { ...layersByPreset, [presetId]: {
+        fixedFrame: prefs.fixedFrame, layers: prefs.layers,
+      } }, manualDraft, teleopSettings,
+    }));
   } catch {
     // Storage quota or private mode: ignore silently without disrupting workbench operation
   }

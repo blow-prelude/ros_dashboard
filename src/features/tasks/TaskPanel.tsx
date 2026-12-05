@@ -19,6 +19,34 @@ import { degToRad, radToDeg } from '@/features/viewport/rosMath';
 
 export function TaskPanel() {
   const source = useDataSource();
+  const presetId = useUiStore((s) => s.presetId);
+  if (source.mode === 'live' || presetId !== 'default') return <ReadOnlyTaskPanel />;
+  return <DemoTaskPanel />;
+}
+
+function ReadOnlyTaskPanel() {
+  const layoutTier = useUiStore((s) => s.layoutTier);
+  const setTaskPanelOpen = useUiStore((s) => s.setTaskPanelOpen);
+  const setActiveDrawer = useUiStore((s) => s.setActiveDrawer);
+  return (
+    <section className="wb-panel" aria-label="任务控制栏">
+      <div className="wb-panel-header">
+        <span className="wb-panel-title"><Route size={16} />任务控制</span>
+        <button type="button" className="wb-icon-btn" aria-label="收起任务控制栏"
+          onClick={() => layoutTier === 'narrow' ? setActiveDrawer('none') : setTaskPanelOpen(false)}>
+          <PanelRightClose size={15} />
+        </button>
+      </div>
+      <div className="wb-panel-body">
+        <p className="wb-hint">A2W 会话仅显示图层，建图、初始位姿与导航控制由机器人端执行。</p>
+        <button type="button" className="wb-btn" disabled><Save size={14} />保存地图</button>
+      </div>
+    </section>
+  );
+}
+
+function DemoTaskPanel() {
+  const source = useDataSource();
   const { status, device } = useDeviceStatus();
   const layoutTier = useUiStore((s) => s.layoutTier);
   const activeTool = useUiStore((s) => s.activeTool);

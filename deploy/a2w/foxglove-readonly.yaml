@@ -1,0 +1,29 @@
+/**:
+  ros__parameters:
+    address: 127.0.0.1
+    port: 8765
+    tls: false
+    remote_access: false
+    sysinfo: false
+    include_hidden: false
+    publish_client_count: false
+    # A nonempty string array preserves the parameter type in ROS 2 Humble YAML.
+    capabilities: ["time"]
+    client_topic_whitelist: ["(?!)"]
+    param_whitelist: ["(?!)"]
+    service_whitelist: ["(?!)"]
+    asset_uri_allowlist: ["(?!)"]
+    topic_whitelist:
+      - "^/tf$"
+      - "^/tf_static$"
+      - "^/fast_lio/cloud_registered$"
+      - "^/fast_lio/cloud_registered_body$"
+      - "^/fast_lio/odometry_sensor$"
+      - "^/fast_lio/odometry_base$"
+      - "^/path$"
+      - "^/pct_path$"
+      - "^/pct_path_raw$"
+      - "^/local_planner/optimal_path$"
+      - "^/tomogram$"
+      - "^/localizer/map_cloud$"
+      - "^/localizer/alignment$"

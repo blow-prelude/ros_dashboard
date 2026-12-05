@@ -39,6 +39,9 @@
 
   /* ROS scene semantic colors (mirrors src/config/themeConfig.ts) */
   --color-ros-cloud: #4694f0;
+  --color-ros-traversability-low: #65cbf3;
+  --color-ros-traversability-mid: #7c67ec;
+  --color-ros-traversability-high: #fa7724;
   --color-ros-global-path: #e66b35;
   --color-ros-local-path: #22b58b;
   --color-ros-cost-low: #8bb1db;

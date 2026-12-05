@@ -6,25 +6,34 @@ export function useDeviceStatus(): {
   status: ConnectionStatus;
   device: DeviceProfile | null;
   hardware: HardwareMetrics;
+  message: string;
 } {
   const source = useDataSource();
-  const [status, setStatus] = useState<ConnectionStatus>(() => source.getStatus());
-  const [device, setDevice] = useState<DeviceProfile | null>(() => source.getActiveDevice());
-  const [hardware, setHardware] = useState<HardwareMetrics>(() => source.getHardwareSnapshot());
+  const readStatus = () => ({
+    source,
+    status: source.getStatus(),
+    device: source.getActiveDevice(),
+    hardware: source.getHardwareSnapshot(),
+    message: source.getConnectionMessage?.() ?? '',
+  });
+  const [snapshot, setSnapshot] = useState(readStatus);
 
   useEffect(() => {
-    const unsubStatus = source.subscribeStatus((nextStatus, nextDevice) => {
-      setStatus(nextStatus);
-      setDevice(nextDevice);
+    const update = () => setSnapshot({
+      source,
+      status: source.getStatus(),
+      device: source.getActiveDevice(),
+      hardware: source.getHardwareSnapshot(),
+      message: source.getConnectionMessage?.() ?? '',
     });
-    const unsubHw = source.subscribeHardware((metrics) => {
-      setHardware(metrics);
-    });
+    const unsubscribeStatus = source.subscribeStatus(update);
+    const unsubscribeHardware = source.subscribeHardware(update);
+    update();
     return () => {
-      unsubStatus();
-      unsubHw();
+      unsubscribeStatus();
+      unsubscribeHardware();
     };
   }, [source]);
 
-  return { status, device, hardware };
+  return snapshot.source === source ? snapshot : readStatus();
 }

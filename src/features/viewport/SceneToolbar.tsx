@@ -10,12 +10,16 @@ import {
   Target,
 } from 'lucide-react';
 import { useUiStore, type ViewportTool } from '@/app/uiStore';
+import { useDataSource } from '@/data/useDataSource';
 
 /**
  * Scene toolbar strictly manages viewport navigation, view projection (2D/3D), and map pose picking.
  * "保存地图" is intentionally omitted here and unified inside the right TaskPanel.
  */
 export function SceneToolbar() {
+  const source = useDataSource();
+  const presetId = useUiStore((s) => s.presetId);
+  const canPick = source.mode === 'mock' && presetId === 'default';
   const layoutTier = useUiStore((s) => s.layoutTier);
   const viewMode = useUiStore((s) => s.viewMode);
   const activeTool = useUiStore((s) => s.activeTool);
@@ -78,6 +82,8 @@ export function SceneToolbar() {
           type="button"
           className="wb-btn wb-btn-sm"
           data-active={activeTool === 'pick_initial'}
+          disabled={!canPick}
+          title={canPick ? undefined : 'A2W 只读图层不接受位姿设置'}
           onClick={() => setActiveTool(activeTool === 'pick_initial' ? 'pan' : 'pick_initial')}
         >
           <Target size={13} />
@@ -88,6 +94,8 @@ export function SceneToolbar() {
           type="button"
           className="wb-btn wb-btn-sm"
           data-active={activeTool === 'pick_goal'}
+          disabled={!canPick}
+          title={canPick ? undefined : 'A2W 只读图层不接受导航目标'}
           onClick={() => setActiveTool(activeTool === 'pick_goal' ? 'pan' : 'pick_goal')}
         >
           <MapPin size={13} />

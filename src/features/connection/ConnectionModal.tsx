@@ -22,20 +22,24 @@ import {
   VIDEO_CHANNEL_OPTIONS,
 } from '@/config/workbenchConfig';
 import type { ManualConnectionDraft } from '@/data/contracts';
-import { useDataSource } from '@/data/useDataSource';
+import { useDataModeSwitch, useDataSource } from '@/data/useDataSource';
 import { useDeviceStatus } from '@/features/connection/useDeviceStatus';
 import { validateDomainId, validateIpv4, validatePort } from '@/features/viewport/rosMath';
 
 export function ConnectionModal() {
   const source = useDataSource();
-  const { device: activeDevice } = useDeviceStatus();
+  const { device: activeDevice, status, message } = useDeviceStatus();
+  const setDataMode = useDataModeSwitch();
+  const presetId = useUiStore((s) => s.presetId);
+  const setPresetId = useUiStore((s) => s.setPresetId);
+  const isLive = source.mode === 'live';
   const open = useUiStore((s) => s.connectionModalOpen);
   const setOpen = useUiStore((s) => s.setConnectionModalOpen);
   const storedDraft = useUiStore((s) => s.manualDraft);
   const saveManualDraft = useUiStore((s) => s.saveManualDraft);
 
   const devices = source.listDevices();
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string>(activeDevice?.id ?? devices[0].id);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>(activeDevice?.id ?? devices[0]?.id ?? '');
   const [draft, setDraft] = useState<ManualConnectionDraft>(storedDraft);
   const [portText, setPortText] = useState<string>(String(storedDraft.port));
   const [domainText, setDomainText] = useState<string>(String(storedDraft.domainId));
@@ -43,7 +47,7 @@ export function ConnectionModal() {
 
   useEffect(() => {
     if (open) {
-      setSelectedDeviceId(activeDevice?.id ?? devices[0].id);
+      setSelectedDeviceId(activeDevice?.id ?? devices[0]?.id ?? '');
       setDraft(storedDraft);
       setPortText(String(storedDraft.port));
       setDomainText(String(storedDraft.domainId));
@@ -92,16 +96,15 @@ export function ConnectionModal() {
                   连接机器人
                 </Dialog.Title>
                 <Dialog.Description
-                  id="conn-modal-desc"
                   style={{ margin: '4px 0 0', fontSize: 11.5, color: 'var(--color-secondary)' }}
                 >
-                  发现局域网设备或手动输入地址；二期支持主选与备选通信通道切换
+                  {isLive ? '通过同源网关订阅 Unitree A2W 数据' : '选择演示设备，或连接已配置的 A2W 网关'}
                 </Dialog.Description>
               </div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <span className="wb-badge" data-tone="warning">
-                原型示例 · 未探测网络
+                {isLive ? '真机 · 只读' : '原型示例 · 未探测网络'}
               </span>
               <Dialog.Close asChild>
                 <button type="button" className="wb-icon-btn" aria-label="关闭弹窗">
@@ -112,6 +115,19 @@ export function ConnectionModal() {
           </div>
 
           <div className="wb-modal-body">
+            {isLive ? (
+              <section className="wb-card" aria-label="A2W 网关">
+                <strong>Unitree A2W 网关</strong>
+                <p role="status">{message || (status === 'connected' ? '已连接' : '已断开')}</p>
+                <p className="wb-hint">该会话仅接收图层数据。地图由侧车配置，ROS Domain 由网关和机器人进程决定。</p>
+                {status === 'connected' ? (
+                  <button type="button" className="wb-btn" onClick={() => source.disconnect()}>断开真机会话</button>
+                ) : (
+                  <button type="button" className="wb-btn" disabled={!selectedDeviceId}
+                    onClick={() => source.connect(selectedDeviceId)}>重新连接 A2W 网关</button>
+                )}
+              </section>
+            ) : (
             <div className="wb-modal-cols">
               {/* Left: Discovery & Virtual Devices */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -363,11 +379,14 @@ export function ConnectionModal() {
                   <button
                     type="button"
                     className="wb-btn"
-                    disabled
-                    title="第一阶段不建立真实网络连接，仅支持切换内置演示设备"
+                    disabled={!setDataMode}
+                    onClick={() => {
+                      if (presetId === 'default') setPresetId('a2w_mapping');
+                      setDataMode?.('live');
+                    }}
                   >
                     <Link2 size={14} />
-                    连接真实设备（二期开放）
+                    连接 A2W 网关（只读）
                   </button>
                 </div>
 
@@ -381,24 +400,29 @@ export function ConnectionModal() {
                 </div>
               </div>
             </div>
+            )}
           </div>
 
           <div className="wb-modal-footer">
-            <span className="wb-hint">未连接真实机器人 · 仅内置 Agent 就绪虚拟设备可建立演示会话</span>
+            <span className="wb-hint">{isLive ? '实时数据由网关授权' : '内置设备使用本地演示数据'}</span>
             <div style={{ display: 'flex', gap: 8 }}>
               <Dialog.Close asChild>
                 <button type="button" className="wb-btn">
                   取消
                 </button>
               </Dialog.Close>
-              <button
-                type="button"
-                className="wb-btn wb-btn-primary"
-                onClick={handleConfirmDemoDevice}
-              >
-                <Check size={14} />
-                切换该演示设备
-              </button>
+              {isLive ? (
+                <button type="button" className="wb-btn wb-btn-primary" disabled={!setDataMode}
+                  onClick={() => {
+                    setPresetId('default');
+                    setDataMode?.('mock');
+                  }}>返回演示</button>
+              ) : (
+                <button type="button" className="wb-btn wb-btn-primary" onClick={handleConfirmDemoDevice}>
+                  <Check size={14} />
+                  切换该演示设备
+                </button>
+              )}
             </div>
           </div>
         </Dialog.Content>

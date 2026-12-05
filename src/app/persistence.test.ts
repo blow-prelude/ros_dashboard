@@ -37,6 +37,21 @@ describe('persistence', () => {
     expect(prefs.teleopSettings.limits.maxWz).toBe(0.8);
   });
 
+  it('starts each A2W preset from its own defaults and migrates legacy preferences into the general slot', () => {
+    window.localStorage.setItem(PERSISTENCE_CONFIG.storageKey, JSON.stringify({
+      fixedFrame: 'odom',
+      layers: [{ id: 'pointcloud', kind: 'pointcloud', pointSize: 4 }],
+    }));
+    const legacy = loadPersistedPrefs();
+    expect(legacy.presetId).toBe('default');
+    expect(legacy.layersByPreset.default.fixedFrame).toBe('odom');
+    expect(legacy.layersByPreset.default.layers.find(({ id }) => id === 'pointcloud')).toMatchObject({ pointSize: 4 });
+    expect(legacy.layersByPreset.a2w_mapping.fixedFrame).toBe('camera_init');
+    expect(legacy.layersByPreset.a2w_navigation.layers.filter(({ kind }) => kind === 'path')).toHaveLength(2);
+    savePersistedPrefs({ ...legacy, presetId: 'a2w_mapping' });
+    expect(loadPersistedPrefs().presetId).toBe('a2w_mapping');
+  });
+
   it('round-trips safe preferences without storing teleop enabled or velocity fields', () => {
     const initial = loadPersistedPrefs();
     initial.teleopSettings.keyMap.forward = 'w';

@@ -8,11 +8,11 @@
 
 | 项目 | 选项 / 待填内容 | 最终确认 |
 |---|---|---|
-| **部署模式** | `[ ] 模式 A：单机直连（每台车自带网页 + Agent）` / `[ ] 模式 B：局域网中控网关管理多车` | |
-| **ROS 2 发行版** | `[ ] Humble` / `[ ] Jazzy` / `[ ] 其他：___` | |
-| **DDS 实现与网络** | `[ ] FastDDS` / `[ ] CycloneDDS`；是否跨 Wi-Fi：`[ ] 是 / [ ] 否` | |
-| **ROS_DOMAIN_ID 策略** | `[ ] Agent 自动读取上报（推荐）` / `[ ] 网关按需切换`；现场常用 Domain：`___` | |
-| **设备发现方案** | `[ ] 主选：受控子网探测 + 手动 IP` / `[ ] 备选：mDNS (ZeroConf) 广播发现` | |
+| **部署模式** | `[ ] 模式 A：单机直连（每台车自带网页 + Agent）` / `[ ] 模式 B：局域网中控网关管理多车` |模式B |
+| **ROS 2 发行版** | `[ ] Humble` / `[ ] Jazzy` / `[ ] 其他：___` |humble |
+| **DDS 实现与网络** | `[ ] Fast DDS` / `[x] Cyclone DDS`。是否跨 Wi-Fi：`[ ] 是 / [ ] 否` | A2W 使用 `rmw_cyclonedds_cpp` |
+| **ROS_DOMAIN_ID 策略** | `[ ] Agent 自动读取上报（推荐）` / `[ ] 网关按需切换`；现场常用 Domain：`___` |按需切换，常用41 |
+| **设备发现方案** | `[ ] 主选：受控子网探测 + 手动 IP` / `[ ] 备选：mDNS (ZeroConf) 广播发现` | 受控子网探测 + 手动 IP|
 
 ---
 
@@ -20,7 +20,7 @@
 
 | 通道 | 主选方案 | 备选方案 | 最终确认与备注 |
 |---|---|---|---|
-| **ROS 实时数据桥** | `rosbridge_suite` + `roslibjs` | A. `foxglove_bridge` (C++ 二进制)<br>B. Agent 体素降采样二进制流 | |
+| **ROS 实时数据桥** | `rosbridge_suite` + `roslibjs` | A. `foxglove_bridge` (C++ 二进制)<br>B. Agent 体素降采样二进制流 | foxglove_bridge|
 | **视频监控通道** | `go2rtc`（RTSP → WebRTC，支持 MSE/HLS 降级） | ROS 图像话题转流 / 降频 `CompressedImage` | |
 | **整机硬件采集** | 机器人侧 Python Agent + `psutil` / sysfs 温度 | 若无温度传感器明确返回 `null`（界面显示 `—`） | |
 | **URDF 与 Mesh 资源** | Agent 受控静态路径白名单映射 `package://` | 资源大小上限：`___ MB` | |

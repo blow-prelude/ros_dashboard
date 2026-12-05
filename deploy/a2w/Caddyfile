@@ -1,0 +1,42 @@
+{
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+# Caddy 2.8+. Set A2W_SITE to the host[:port] presented to viewers.
+https://{$A2W_SITE} {
+	tls internal
+
+	route {
+		basic_auth * bcrypt {
+			{$A2W_VIEWER_USER} {$A2W_VIEWER_PASSWORD_HASH}
+		}
+
+		@live {
+			method GET
+			path /api/a2w/ws
+			header Origin https://{$A2W_SITE}
+			header Upgrade websocket
+		}
+		reverse_proxy @live 127.0.0.1:8765 {
+			header_up -Authorization
+			header_up -Cookie
+			rewrite /
+		}
+		respond /api/a2w/ws 403
+
+		@maps {
+			method GET HEAD
+			path /api/a2w/map /api/a2w/map/pcd /api/a2w/map/tomogram
+		}
+		reverse_proxy @maps 127.0.0.1:8767 {
+			header_up -Authorization
+			header_up -Cookie
+		}
+		respond /api/a2w/* 404
+
+		root * {$A2W_WEB_ROOT}
+		file_server
+	}
+}

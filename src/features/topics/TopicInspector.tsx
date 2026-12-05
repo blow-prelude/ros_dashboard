@@ -1,27 +1,28 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Braces, Check, ChevronDown, ChevronUp, Copy, Pause, Play, Search } from 'lucide-react';
 import { useUiStore } from '@/app/uiStore';
-import { useDataSource } from '@/data/useDataSource';
+import { useDataSource, useSourceTopics } from '@/data/useDataSource';
 
 export function TopicInspector() {
   const source = useDataSource();
   const open = useUiStore((s) => s.topicInspectorOpen);
   const setOpen = useUiStore((s) => s.setTopicInspectorOpen);
 
-  const topics = source.getTopics();
+  const topics = useSourceTopics();
   const [query, setQuery] = useState('');
-  const [selectedTopic, setSelectedTopic] = useState<string>(topics[0]?.name ?? '/odom');
+  const [requestedTopic, setSelectedTopic] = useState('');
+  const selectedTopic = topics.some(({ name }) => name === requestedTopic) ? requestedTopic : topics[0]?.name ?? '';
   const [paused, setPaused] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [messagePayload, setMessagePayload] = useState<unknown>(() =>
-    source.getLatestTopicMessage(topics[0]?.name ?? '/odom'),
-  );
+  const [message, setMessage] = useState<{ source: typeof source; topic: string; payload: unknown }>();
+  const messagePayload = message?.source === source && message.topic === selectedTopic
+    ? message.payload : source.getLatestTopicMessage(selectedTopic);
 
   useEffect(() => {
-    if (!open || paused) return undefined;
-    return source.subscribeTopicMessage(selectedTopic, (payload) => {
-      setMessagePayload(payload);
-    });
+    if (!open || paused || !selectedTopic) return;
+    const update = (payload: unknown) => setMessage({ source, topic: selectedTopic, payload });
+    update(source.getLatestTopicMessage(selectedTopic));
+    return source.subscribeTopicMessage(selectedTopic, update);
   }, [open, paused, selectedTopic, source]);
 
   const filteredTopics = useMemo(() => {
@@ -65,7 +66,7 @@ export function TopicInspector() {
           <ChevronUp size={15} color="var(--color-accent)" />
           <Braces size={15} color="var(--color-secondary)" />
           <strong style={{ fontSize: 12 }}>话题与数据检查器</strong>
-          <span className="wb-badge">{topics.length} 个话题 · 示例</span>
+          <span className="wb-badge">{topics.length} 个话题 · {source.mode === 'live' ? '真机' : '示例'}</span>
           <span
             className="wb-mono wb-hint"
             style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
@@ -88,7 +89,7 @@ export function TopicInspector() {
             <Braces size={15} color="var(--color-accent)" />
             话题数据
           </span>
-          <span className="wb-badge">{topics.length} 个话题 · 示例</span>
+          <span className="wb-badge">{topics.length} 个话题 · {source.mode === 'live' ? '真机' : '示例'}</span>
           <div style={{ position: 'relative', width: 190 }}>
             <Search
               size={12}
@@ -143,10 +144,7 @@ export function TopicInspector() {
               aria-selected={selectedTopic === topic.name}
               className="wb-topic-row"
               data-selected={selectedTopic === topic.name}
-              onClick={() => {
-                setSelectedTopic(topic.name);
-                setMessagePayload(source.getLatestTopicMessage(topic.name));
-              }}
+              onClick={() => setSelectedTopic(topic.name)}
             >
               <span
                 style={{
@@ -196,7 +194,7 @@ export function TopicInspector() {
             }}
           >
             <span className="wb-mono" style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-accent)' }}>
-              {selectedTopic} ({selectedMeta?.messageType ?? 'unknown'})
+              {selectedMeta ? `${selectedTopic} (${selectedMeta.messageType})` : '暂无可用话题'}
             </span>
             <span className="wb-hint">
               {paused ? '已暂停刷新' : '标准 ROS 2 结构 · 大数组自动摘要'}

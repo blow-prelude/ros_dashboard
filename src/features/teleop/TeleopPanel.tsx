@@ -15,7 +15,21 @@ interface TeleopPanelProps {
   embeddedInTab?: boolean;
 }
 
-export function TeleopPanel({ embeddedInTab = false }: TeleopPanelProps) {
+export function TeleopPanel(props: TeleopPanelProps) {
+  const source = useDataSource();
+  const presetId = useUiStore((s) => s.presetId);
+  if (source.mode === 'live' || presetId !== 'default') {
+    return (
+      <section className="wb-panel" aria-label="键盘遥控栏">
+        <div className="wb-panel-header"><span className="wb-panel-title">键盘遥控</span></div>
+        <div className="wb-panel-body"><p className="wb-hint">A2W 当前为只读监看，键盘遥控不可用。</p></div>
+      </section>
+    );
+  }
+  return <DemoTeleopPanel {...props} />;
+}
+
+function DemoTeleopPanel({ embeddedInTab = false }: TeleopPanelProps) {
   const source = useDataSource();
   const { status, device } = useDeviceStatus();
   const teleopEnabled = useUiStore((s) => s.teleopEnabled);
