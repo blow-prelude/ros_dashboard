@@ -29,3 +29,15 @@ it('does not invent a TF frame and excludes expired edges', () => {
   buffer.ingest([edge('camera_init', 'body', 1, 10n)], 0);
   expect(buffer.getTransform('camera_init', 'body', undefined, 120_000)).toBeUndefined();
 });
+
+it('tracks only accepted frames and drops dynamic frame names on an epoch rewind', () => {
+  const buffer = new TfBuffer();
+  buffer.ingest([edge('static_parent', 'static_child', 0, 0n, true)], 0);
+  buffer.ingest(Array.from({ length: 512 }, (_, index) => edge(`parent_${index}`, `child_${index}`, 1, 10n)), 0);
+  expect(buffer.getKnownFrames().size).toBe(1024);
+  expect(buffer.getKnownFrames().has('child_511')).toBe(false);
+  buffer.clearDynamic();
+  expect([...buffer.getKnownFrames()]).toEqual(['static_parent', 'static_child']);
+  buffer.clear();
+  expect(buffer.getKnownFrames().size).toBe(0);
+});

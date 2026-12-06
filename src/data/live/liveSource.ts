@@ -1,13 +1,18 @@
 import { A2W_SCENE } from '@/config/a2wViewportConfig';
 import { GO2_SIM_DEVICE_ID, GO2_SIM_LIVE_CONFIG, GO2_SIM_SCENE, GO2_SIM_TOPICS, GO2_SIM_TOPIC_TYPES } from '@/config/go2SimConfig';
 import { A2W_LIVE_CONFIG, A2W_TOPICS } from '@/config/unitreeA2wConfig';
+import { NETWORK_VALIDATION } from '@/config/workbenchConfig';
 import type {
-  ConnectionStatus, DeviceProfile, HardwareMetrics, LiveProfileId, PathData, PointCloudData, Pose2D,
-  RobotDataSource, SceneSnapshot, TopicMeta, Twist2D,
+  ConnectionStatus, DeviceProfile, HardwareMetrics, LiveProfileId, OccupancyGridData, PathData, PointCloudData, Pose2D,
+  RobotDataSource, SceneMarker, SceneSnapshot, TopicMeta, Twist2D,
 } from '@/data/contracts';
 import { FoxgloveClient, type FoxgloveChannel, type FoxgloveSocketFactory } from './foxgloveClient';
 import { loadMapAssets } from './mapAssetClient';
-import { decodeAlignment, decodeClock, decodeMarker, decodeOdometry, decodePath, decodePointCloud, decodeTf, stampNs, yawFromQuaternion, type CloudDecodeBuffers } from './rosDecoders';
+import {
+  decodeAlignment, decodeClock, decodeLaserScan, decodeMarker, decodeOccupancyGrid, decodeOdometry, decodePath,
+  decodePointCloud, decodeSceneMarkers, decodeTf, stampNs, yawFromQuaternion, type CloudDecodeBuffers,
+} from './rosDecoders';
+import { summarizeRosMessage } from './rosSummary';
 import { TfBuffer } from './tfBuffer';
 
 const TF = '/tf';
@@ -20,6 +25,9 @@ const CLOUD_TYPE = 'sensor_msgs/msg/PointCloud2';
 const PATH_TYPE = 'nav_msgs/msg/Path';
 const CLOCK_TYPE = GO2_SIM_TOPIC_TYPES[GO2_SIM_TOPICS.clock];
 const MARKER_TYPE = 'visualization_msgs/msg/Marker';
+const MARKER_ARRAY_TYPE = 'visualization_msgs/msg/MarkerArray';
+const LASER_SCAN_TYPE = 'sensor_msgs/msg/LaserScan';
+const GRID_TYPE = 'nav_msgs/msg/OccupancyGrid';
 const ODOM_TYPE = 'nav_msgs/msg/Odometry';
 const ALIGNMENT_TYPE = 'localizer_interfaces/msg/Alignment';
 const A2W_TOPIC_TYPES: Readonly<Record<string, string>> = {
@@ -30,9 +38,10 @@ const A2W_TOPIC_TYPES: Readonly<Record<string, string>> = {
   [A2W_TOPICS.trajectory]: PATH_TYPE, [A2W_TOPICS.pct]: PATH_TYPE, [A2W_TOPICS.pctRaw]: PATH_TYPE,
   [A2W_TOPICS.scan]: MARKER_TYPE,
 };
-const A2W_SUPPORTED_TYPES = new Set(Object.values(A2W_TOPIC_TYPES));
 const A2W_STATIC_TOPICS = new Set<string>([STATIC_TF, A2W_TOPICS.tomogramRos, A2W_TOPICS.pcdRos]);
 const GO2_SIM_STATIC_TOPICS = new Set<string>([GO2_SIM_TOPICS.tfStatic]);
+const MAX_ACTIVE_MARKERS = 512;
+const MAX_ACTIVE_MARKER_POINTS = 100_000;
 const ASSETS = [A2W_TOPICS.pcd, A2W_TOPICS.tomogram];
 const PATHS = new Set<string>([A2W_TOPICS.pct, A2W_TOPICS.pctRaw, A2W_TOPICS.scan]);
 
@@ -58,6 +67,20 @@ interface LiveSourceOptions {
   socketFactory?: FoxgloveSocketFactory;
   fetcher?: typeof fetch;
   url?: string;
+  deviceName?: string;
+  domainId?: number;
+}
+
+interface StoredMarker {
+  namespace: string;
+  marker: SceneMarker;
+  expiresAtMs: number;
+  expiresAtNs?: bigint;
+}
+
+interface MarkerTopic {
+  entries: Map<string, StoredMarker>;
+  snapshot: readonly SceneMarker[];
 }
 
 function websocketUrl(path: string): string {
@@ -65,19 +88,31 @@ function websocketUrl(path: string): string {
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   return url.href;
 }
+
+function manualEndpoint(value: string | undefined) {
+  if (!value) return;
+  try {
+    const url = new URL(value);
+    if ((url.protocol === 'ws:' || url.protocol === 'wss:') && !url.username && !url.password && !url.hash) return url;
+  } catch {
+    return;
+  }
+}
+
 export class LiveRobotDataSource implements RobotDataSource {
   readonly mode = 'live' as const;
   readonly liveProfile: LiveProfileId;
   readonly demoControls = { setTwist() {}, applyInitialPose() {} };
 
   private readonly simulation: boolean;
+  private readonly a2w: boolean;
   private readonly config: typeof A2W_LIVE_CONFIG | typeof GO2_SIM_LIVE_CONFIG;
   private readonly gatewayName: string;
   private readonly topicTypes: Readonly<Record<string, string>>;
   private readonly staticTopics: ReadonlySet<string>;
   private readonly device: DeviceProfile;
   private readonly devices: readonly DeviceProfile[];
-  private readonly knownFrames = new Set<string>();
+  private readonly endpoint: URL | undefined;
   private lastFrameSignature = '';
   private readonly cloudBuffers = new Map<string, CloudDecodeBuffers>();
   private readonly statusSubscribers = new Set<(status: ConnectionStatus, device: DeviceProfile | null) => void>();
@@ -89,7 +124,9 @@ export class LiveRobotDataSource implements RobotDataSource {
   private readonly decoderErrors = new Map<string, string>();
   private clouds: Record<string, PointCloudData> = {};
   private paths: Record<string, PathData> = {};
-  private catalog: readonly FoxgloveChannel[] = [];
+  private grids: Record<string, OccupancyGridData> = {};
+  private readonly markers = new Map<string, MarkerTopic>();
+  private catalog = new Map<string, FoxgloveChannel>();
   private topics: readonly TopicMeta[] = [];
   private mapTopics: readonly TopicMeta[] = [];
   private mapClouds: Readonly<Record<string, PointCloudData>> = {};
@@ -118,19 +155,26 @@ export class LiveRobotDataSource implements RobotDataSource {
   constructor(private readonly options: LiveSourceOptions = {}) {
     this.liveProfile = options.profile ?? 'a2w';
     this.simulation = this.liveProfile === 'go2_sim';
+    this.a2w = this.liveProfile === 'a2w';
+    const generic = this.liveProfile === 'generic';
+    this.endpoint = generic ? manualEndpoint(options.url) : undefined;
     this.config = this.simulation ? GO2_SIM_LIVE_CONFIG : A2W_LIVE_CONFIG;
-    this.gatewayName = this.simulation ? GO2_SIM_LIVE_CONFIG.gatewayName : 'A2W';
-    this.topicTypes = this.simulation ? GO2_SIM_TOPIC_TYPES : A2W_TOPIC_TYPES;
-    this.staticTopics = this.simulation ? GO2_SIM_STATIC_TOPICS : A2W_STATIC_TOPICS;
-    this.frames = this.simulation ? new TfBuffer({ ...GO2_SIM_LIVE_CONFIG, worldFrame: GO2_SIM_SCENE.worldFrame }) : new TfBuffer();
-    const readOnly = this.simulation ? '仿真只读接入' : READ_ONLY;
+    this.gatewayName = this.simulation ? GO2_SIM_LIVE_CONFIG.gatewayName : this.a2w ? 'A2W' : 'ROS 2';
+    this.topicTypes = this.simulation ? GO2_SIM_TOPIC_TYPES : this.a2w ? A2W_TOPIC_TYPES : {};
+    this.staticTopics = this.a2w ? A2W_STATIC_TOPICS : GO2_SIM_STATIC_TOPICS;
+    this.frames = this.simulation ? new TfBuffer({ ...GO2_SIM_LIVE_CONFIG, worldFrame: GO2_SIM_SCENE.worldFrame }) :
+      generic ? new TfBuffer({ ...GO2_SIM_LIVE_CONFIG, worldFrame: 'odom' }) : new TfBuffer();
+    const readOnly = this.simulation ? '仿真只读接入' : this.a2w ? READ_ONLY : 'ROS 2 只读接入';
     this.device = {
-      id: this.simulation ? GO2_SIM_DEVICE_ID : 'unitree-a2w',
-      name: this.simulation ? GO2_SIM_LIVE_CONFIG.gatewayName : 'Unitree A2W',
-      ip: '', chassisType: 'omnidirectional',
-      chassisLabel: this.simulation ? GO2_SIM_LIVE_CONFIG.chassisLabel : '四足轮腿',
-      domainId: this.config.robotDomainId, agentReady: true,
-      description: this.simulation ? GO2_SIM_LIVE_CONFIG.deviceDescription : '通过当前站点的 A2W 网关读取 ROS 2 图层',
+      id: this.simulation ? GO2_SIM_DEVICE_ID : this.a2w ? 'unitree-a2w' : 'generic-ros',
+      name: this.simulation ? GO2_SIM_LIVE_CONFIG.gatewayName :
+        this.a2w ? 'Unitree A2W' : options.deviceName?.trim() || 'ROS 2 网关',
+      ip: this.endpoint?.hostname ?? '', chassisType: 'omnidirectional',
+      chassisLabel: this.simulation ? GO2_SIM_LIVE_CONFIG.chassisLabel : this.a2w ? '四足轮腿' : '未检测',
+      domainId: generic ? options.domainId ?? NETWORK_VALIDATION.domainId.defaultValue : this.config.robotDomainId,
+      agentReady: true,
+      description: this.simulation ? GO2_SIM_LIVE_CONFIG.deviceDescription :
+        this.a2w ? '通过当前站点的 A2W 网关读取 ROS 2 图层' : '通过手动配置的 Foxglove 网关读取 ROS 2 话题',
       capabilities: {
         canTeleop: false, supportsStrafe: false, canNavigate: false, canMapping: false, canSaveMap: false,
         hardMaxVx: 0, hardMaxVy: 0, hardMaxWz: 0,
@@ -154,6 +198,10 @@ export class LiveRobotDataSource implements RobotDataSource {
 
   connect(deviceId: string): boolean {
     if (deviceId !== this.device.id) return false;
+    if (this.liveProfile === 'generic' && !this.endpoint) {
+      this.setStatus('disconnected', '请输入有效的 Foxglove WebSocket 地址');
+      return false;
+    }
     this.disconnect();
     this.desired = true;
     this.retry = 0;
@@ -168,7 +216,7 @@ export class LiveRobotDataSource implements RobotDataSource {
     clearInterval(this.healthTimer);
     this.client?.dispose();
     this.client = undefined;
-    this.catalog = [];
+    this.catalog.clear();
     this.simClockStamp = undefined;
     this.resetScene();
     this.abortMaps();
@@ -195,9 +243,13 @@ export class LiveRobotDataSource implements RobotDataSource {
     return this.frames.getTransform(target, source, stamp, now, this.isAligned(now));
   }
 
+  getLiveTfFrames() {
+    return this.frames.getKnownFrames();
+  }
+
   getLiveFrameStatus(target: string, frame: string) {
     if (this.getLiveTransform(target, frame)) return 'online';
-    return this.knownFrames.has(frame) ? 'unavailable' : 'unpublished';
+    return this.frames.getKnownFrames().has(frame) ? 'unavailable' : 'unpublished';
   }
 
   getSceneSnapshot(): SceneSnapshot {
@@ -208,13 +260,17 @@ export class LiveRobotDataSource implements RobotDataSource {
       if (this.staticTopics.has(topic) || now - (this.received.get(topic)?.now ?? 0) <= this.config.streamTimeoutMs) clouds[topic] = cloud;
     }
     const paths = { ...this.paths };
-    if (now >= this.localExpiresAt) delete paths[A2W_TOPICS.scan];
+    if (this.a2w && now >= this.localExpiresAt) delete paths[A2W_TOPICS.scan];
     if (!aligned) for (const topic of PATHS) delete paths[topic];
+    const markers: Record<string, readonly SceneMarker[]> = {};
+    for (const [topic, state] of this.markers) {
+      markers[topic] = this.activeMarkers(state, now);
+    }
     const gridSize = this.simulation ? GO2_SIM_SCENE.gridSize : A2W_SCENE.gridSize;
     return {
       sceneName: this.device.name, bounds: { width: gridSize, height: gridSize }, obstacles: [],
-      tfEdges: this.frames.getEdges(now, aligned), occupancyGrids: {}, pointClouds: clouds, paths,
-      localPath: paths[A2W_TOPICS.scan] ?? EMPTY_PATH,
+      tfEdges: this.frames.getEdges(now, aligned), occupancyGrids: this.grids, pointClouds: clouds, paths, markers,
+      localPath: this.a2w ? paths[A2W_TOPICS.scan] ?? EMPTY_PATH : EMPTY_PATH,
     };
   }
 
@@ -287,16 +343,16 @@ export class LiveRobotDataSource implements RobotDataSource {
           if (generation === this.generation) this.onMessage(ch, payload);
         },
         oversizedFrame: (channel: FoxgloveChannel, maxBytes: number) => {
-          if (this.simulation && generation === this.generation) {
+          if (generation === this.generation) {
             this.recordDecoderError(channel.topic, `WebSocket 帧大小超过上限（${maxBytes / 1024 ** 2} MiB）`);
           }
         },
       };
       this.client = new FoxgloveClient(
-        this.options.url ?? websocketUrl(this.config.websocketPath), events, this.options.socketFactory, {
+        this.endpoint?.href ?? this.options.url ?? websocketUrl(this.config.websocketPath), events, this.options.socketFactory, {
           gatewayName: this.gatewayName,
           handshakeMs: this.config.websocketHandshakeMs,
-          acceptsChannel: this.simulation ? (channel) => this.isCompatible(channel) : undefined,
+          acceptsChannel: ({ topic, id }) => this.catalog.get(topic)?.id === id,
         },
       );
       this.syncTopics();
@@ -309,7 +365,7 @@ export class LiveRobotDataSource implements RobotDataSource {
     this.generation++;
     this.client = undefined;
     clearInterval(this.healthTimer);
-    this.catalog = [];
+    this.catalog.clear();
     this.simClockStamp = undefined;
     this.resetScene();
     this.abortMaps();
@@ -329,16 +385,32 @@ export class LiveRobotDataSource implements RobotDataSource {
   }
 
   private updateCatalog(channels: readonly FoxgloveChannel[]) {
-    const removed = this.catalog.filter((old) => !channels.some((item) => item.id === old.id && item.topic === old.topic));
-    this.catalog = this.simulation ? channels.filter(({ topic }) => Object.hasOwn(this.topicTypes, topic)) : channels;
+    const previous = this.catalog;
+    this.catalog = new Map();
+    for (const channel of channels) {
+      const current = this.catalog.get(channel.topic);
+      if (!current || this.channelPriority(channel) > this.channelPriority(current)) this.catalog.set(channel.topic, channel);
+    }
+    const removed = [...previous.values()].filter(({ topic, id, schemaName, encoding }) => {
+      const current = this.catalog.get(topic);
+      return current?.id !== id || current.schemaName !== schemaName || current.encoding !== encoding;
+    });
+    const clockRemoved = !this.a2w && removed.some(({ topic, schemaName }) => topic === GO2_SIM_TOPICS.clock && schemaName === CLOCK_TYPE);
+    if (clockRemoved) this.simClockStamp = undefined;
     if (removed.some(({ topic }) => topic === TF || topic === STATIC_TF)) {
       this.resetScene();
-      // Replay static TF if it remains advertised while the dynamic publisher is replaced.
-      this.syncTopics(STATIC_TF);
+      // Read transient-local data again after replacing the TF topology.
+      const replayTopics = new Set(this.staticTopics);
+      for (const { topic, schemaName } of this.catalog.values()) {
+        if (schemaName === GRID_TYPE || schemaName === MARKER_TYPE || schemaName === MARKER_ARRAY_TYPE) replayTopics.add(topic);
+      }
+      this.syncTopics(replayTopics);
+    } else if (clockRemoved) {
+      this.resetScene({ preserveStaticTf: true, preserveGrids: true });
     }
     for (const { topic } of removed) this.dropTopic(topic);
-    if (removed.some(({ topic }) => topic === A2W_TOPICS.pct)) this.clearLocal();
-    if (removed.some(({ topic }) => topic === ALIGNMENT)) {
+    if (this.a2w && removed.some(({ topic }) => topic === A2W_TOPICS.pct)) this.clearLocal();
+    if (this.a2w && removed.some(({ topic }) => topic === ALIGNMENT)) {
       this.alignmentExpiry = 0;
       this.clearNavigation();
     }
@@ -346,35 +418,49 @@ export class LiveRobotDataSource implements RobotDataSource {
     this.refreshTopics();
   }
 
-  private syncTopics(exclude?: string) {
+  private syncTopics(exclude?: ReadonlySet<string>) {
     const desired = new Set([...this.layerTopics, ...this.topicSubscribers.keys()]);
     desired.add(TF);
     desired.add(STATIC_TF);
-    if (this.simulation) {
-      desired.add(GO2_SIM_TOPICS.clock);
-      if (this.poseSubscribers.size > 0) desired.add(GO2_SIM_TOPICS.odometry);
-    } else {
+    if (this.a2w) {
       if (desired.has(A2W_TOPICS.scan)) desired.add(A2W_TOPICS.pct);
       desired.add(ALIGNMENT);
-      if (this.poseSubscribers.size > 0) desired.add(this.hasBaseOdometry() ? BASE_ODOM : SENSOR_ODOM);
+    } else {
+      desired.add(GO2_SIM_TOPICS.clock);
     }
-    for (const channel of this.catalog) {
-      if (!desired.has(channel.topic)) this.dropTopic(channel.topic);
+    const odometry = this.poseSubscribers.size > 0 ? this.preferredOdometry() : undefined;
+    if (odometry) desired.add(odometry);
+    const subscriptions: string[] = [];
+    for (const channel of this.catalog.values()) {
+      const topic = channel.topic;
+      if (!exclude?.has(topic) && desired.has(topic) && (this.isSceneCompatible(channel) || this.topicSubscribers.has(topic))) {
+        subscriptions.push(topic);
+      } else if (!desired.has(topic)) {
+        this.dropTopic(topic);
+      }
     }
-    this.client?.setTopics(this.catalog
-      .filter((channel) => channel.topic !== exclude && desired.has(channel.topic) && this.isCompatible(channel))
-      .map(({ topic }) => topic));
+    this.client?.setTopics(subscriptions);
   }
 
-  private isCompatible(channel: FoxgloveChannel): boolean {
+  private isSceneCompatible(channel: FoxgloveChannel): boolean {
     if (channel.encoding !== 'cdr') return false;
-    const expected = this.topicTypes[channel.topic];
-    return this.simulation ? expected === channel.schemaName :
-      A2W_SUPPORTED_TYPES.has(channel.schemaName) && (!expected || expected === channel.schemaName);
+    const topic = channel.topic;
+    const expected = this.topicTypes[topic] ?? (topic === TF || topic === STATIC_TF ? TF_TYPE :
+      topic === GO2_SIM_TOPICS.clock ? CLOCK_TYPE : undefined);
+    return !expected || expected === channel.schemaName;
   }
 
-  private hasBaseOdometry() {
-    return this.catalog.some((channel) => channel.topic === BASE_ODOM && this.isCompatible(channel));
+  private channelPriority(channel: FoxgloveChannel) {
+    return this.isSceneCompatible(channel) ? 2 : channel.encoding === 'cdr' ? 1 : 0;
+  }
+
+  private preferredOdometry(): string | undefined {
+    if (this.simulation) return GO2_SIM_TOPICS.odometry;
+    const isOdometry = (channel: FoxgloveChannel | undefined) =>
+      channel?.schemaName === ODOM_TYPE && this.isSceneCompatible(channel);
+    if (this.a2w) return isOdometry(this.catalog.get(BASE_ODOM)) ? BASE_ODOM : SENSOR_ODOM;
+    if (isOdometry(this.catalog.get('/odom'))) return '/odom';
+    return [...this.catalog.values()].find(isOdometry)?.topic;
   }
 
   private aheadOfSimulationClock(stamp: bigint | undefined) {
@@ -383,21 +469,22 @@ export class LiveRobotDataSource implements RobotDataSource {
   }
 
   private onMessage(channel: FoxgloveChannel, payload: Uint8Array) {
-    if (!this.isCompatible(channel)) return;
     const now = performance.now();
     const topic = channel.topic;
     let summary: unknown;
     let frameId: string | undefined;
     let note: string | undefined;
     try {
-      switch (channel.schemaName) {
+      switch (this.isSceneCompatible(channel) ? channel.schemaName : undefined) {
         case CLOCK_TYPE: {
           const clockMessage = decodeClock(payload);
           const stamp = stampNs(clockMessage.clock);
-          if (this.simClockStamp !== undefined && stamp < this.simClockStamp) {
-            this.resetScene(true);
+          if (!this.a2w && topic === GO2_SIM_TOPICS.clock) {
+            if (this.simClockStamp !== undefined && stamp < this.simClockStamp) {
+              this.resetScene({ preserveStaticTf: true, preserveGrids: true });
+            }
+            this.simClockStamp = stamp;
           }
-          this.simClockStamp = stamp;
           summary = clockMessage;
           break;
         }
@@ -406,11 +493,9 @@ export class LiveRobotDataSource implements RobotDataSource {
           const edges = topic !== STATIC_TF && this.simClockStamp !== undefined ?
             decoded.filter((edge) => !this.aheadOfSimulationClock(edge.stampNs)) : decoded;
           if (decoded.length > 0 && edges.length === 0) return;
-          if (!this.simulation) this.checkA2wBodyStamp(edges);
-          this.frames.ingest(edges, now);
-          for (const edge of edges) {
-            this.knownFrames.add(edge.parentFrame);
-            this.knownFrames.add(edge.childFrame);
+          if (topic === TF || topic === STATIC_TF) {
+            if (this.a2w) this.checkA2wBodyStamp(edges);
+            this.frames.ingest(edges, now);
           }
           summary = { transforms: edges.slice(0, 12).map(({ stampNs, ...edge }) => ({ ...edge, stampNs: stampNs?.toString() })), count: edges.length };
           if (edges.length === 0) note = '当前 TF 消息无有效变换';
@@ -418,24 +503,25 @@ export class LiveRobotDataSource implements RobotDataSource {
         }
         case ALIGNMENT_TYPE: {
           const value = decodeAlignment(payload);
+          summary = { state: value.state, session: value.session, map_id: value.mapId,
+            generation: value.generation.toString(), revision: value.revision.toString() };
+          if (!this.a2w || topic !== ALIGNMENT) break;
           const current = this.alignment;
           if (current && current.session === value.session && current.sequence >= value.sequence) return;
           if (current && current.session !== value.session) {
             this.resetScene();
-            this.syncTopics(STATIC_TF);
+            this.syncTopics(new Set([STATIC_TF]));
             this.syncTopics();
           }
           if (current && (current.generation !== value.generation || value.state !== 4)) this.clearNavigation();
           this.alignment = value;
           this.alignmentExpiry = now + Math.min(value.heartbeatMs, value.validityMs);
-          summary = { state: value.state, session: value.session, map_id: value.mapId,
-            generation: value.generation.toString(), revision: value.revision.toString() };
           break;
         }
         case CLOUD_TYPE: {
           // Decode into a staging buffer, and recycle the previous cloud only after publishing the new reference.
           const staging = this.cloudBuffers.get(topic) ?? { positions: new Float32Array(), scalars: new Float32Array() };
-          const { cloud, summary: decoded } = decodePointCloud(payload, topic === A2W_TOPICS.tomogramRos ? 'cost' : 'intensity', staging);
+          const { cloud, summary: decoded } = decodePointCloud(payload, this.a2w && topic === A2W_TOPICS.tomogramRos ? 'cost' : 'intensity', staging);
           if (this.aheadOfSimulationClock(cloud.stampNs)) return;
           const previous = this.clouds[topic];
           this.clouds[topic] = cloud;
@@ -452,52 +538,81 @@ export class LiveRobotDataSource implements RobotDataSource {
           if (cloud.pointCount === 0) note = '当前点云没有有效点';
           break;
         }
+        case LASER_SCAN_TYPE: {
+          const { cloud, summary: decoded } = decodeLaserScan(payload);
+          if (this.aheadOfSimulationClock(cloud.stampNs)) return;
+          this.clouds[topic] = cloud;
+          frameId = cloud.frameId;
+          summary = decoded;
+          if (cloud.pointCount === 0) note = '当前激光扫描没有有效点';
+          break;
+        }
+        case GRID_TYPE: {
+          const { grid, summary: decoded } = decodeOccupancyGrid(payload);
+          if (this.aheadOfSimulationClock(grid.stampNs)) return;
+          this.grids[topic] = grid;
+          frameId = grid.frameId;
+          summary = decoded;
+          break;
+        }
         case PATH_TYPE: {
-          const { path, summary: decoded } = decodePath(payload, this.simulation ? GO2_SIM_SCENE.pathMaxPoints : undefined);
+          const useSimulationTime = this.simulation || this.simClockStamp !== undefined;
+          const { path, summary: decoded } = decodePath(payload, useSimulationTime ? GO2_SIM_SCENE.pathMaxPoints : undefined);
           if (this.aheadOfSimulationClock(path.stampNs)) return;
+          frameId = path.frameId || undefined;
+          summary = decoded;
           const stamp = path.stampNs ?? 0n;
           const previousStamp = this.paths[topic]?.stampNs ?? 0n;
-          if (topic !== A2W_TOPICS.trajectory && stamp > 0n && previousStamp > stamp) return;
+          if ((!this.a2w || topic !== A2W_TOPICS.trajectory) && stamp > 0n && previousStamp > stamp) return;
           if (path.points.length === 0) {
             note = '当前路径为空';
-            if (topic === A2W_TOPICS.pct) {
+            if (this.a2w && topic === A2W_TOPICS.pct) {
               this.pathClearStamp = stamp;
               this.dropTopic(A2W_TOPICS.pctRaw);
               this.clearLocal();
             }
-          } else if ((topic === A2W_TOPICS.pct || topic === A2W_TOPICS.pctRaw) &&
+          } else if (this.a2w && (topic === A2W_TOPICS.pct || topic === A2W_TOPICS.pctRaw) &&
             (!this.isAligned(now) || (stamp > 0n && stamp <= this.pathClearStamp))) {
-            return;
+            note = '当前路径尚未应用到场景';
+            break;
           }
           this.paths[topic] = path;
-          frameId = path.frameId || undefined;
-          summary = decoded;
           break;
         }
-        case MARKER_TYPE: {
-          const marker = decodeMarker(payload);
-          if (marker.clear && (marker.key === undefined || marker.key === this.localKey)) {
-            this.clearLocal();
-            this.refreshTopics();
-            return;
+        case MARKER_TYPE:
+        case MARKER_ARRAY_TYPE: {
+          if (this.a2w && topic === A2W_TOPICS.scan) {
+            const marker = decodeMarker(payload);
+            summary = marker.summary;
+            frameId = marker.path?.frameId;
+            if (marker.clear && (marker.key === undefined || marker.key === this.localKey)) {
+              this.clearLocal();
+              break;
+            }
+            if (!marker.path || !this.isAligned(now)) {
+              note = '当前 Marker 未应用到本地路径';
+              break;
+            }
+            const stamp = marker.path.stampNs ?? 0n;
+            if ((this.pathClearStamp > 0n && stamp <= this.pathClearStamp) ||
+                (this.paths[topic]?.stampNs ?? 0n) > stamp) return;
+            this.paths[topic] = marker.path;
+            this.localKey = marker.key;
+            this.localExpiresAt = now + (marker.lifetimeMs && marker.lifetimeMs > 0 ? marker.lifetimeMs : A2W_LIVE_CONFIG.localPathTimeoutMs);
+            break;
           }
-          if (!marker.path || !this.isAligned(now)) return;
-          const stamp = marker.path.stampNs ?? 0n;
-          if ((this.pathClearStamp > 0n && stamp <= this.pathClearStamp) ||
-              (this.paths[topic]?.stampNs ?? 0n) > stamp) return;
-          this.paths[topic] = marker.path;
-          this.localKey = marker.key;
-          this.localExpiresAt = now + (marker.lifetimeMs && marker.lifetimeMs > 0 ? marker.lifetimeMs : A2W_LIVE_CONFIG.localPathTimeoutMs);
-          summary = marker.summary;
-          frameId = marker.path.frameId;
+          const decoded = decodeSceneMarkers(payload, channel.schemaName === MARKER_ARRAY_TYPE, channel.schema);
+          frameId = this.updateMarkers(topic, decoded.updates, now)[0]?.frameId;
+          summary = decoded.summary;
+          if (decoded.updates.some(({ unsupported }) => unsupported)) note = '包含暂不支持显示的 Marker 类型';
           break;
         }
         case ODOM_TYPE: {
           const odom = decodeOdometry(payload);
-          if (this.simulation && this.aheadOfSimulationClock(stampNs(odom.header.stamp))) return;
+          if (this.aheadOfSimulationClock(stampNs(odom.header.stamp))) return;
           const { position, orientation } = odom.pose.pose;
           const { linear, angular } = odom.twist.twist;
-          if (this.simulation || topic === BASE_ODOM || !this.hasBaseOdometry()) {
+          if (topic === this.preferredOdometry()) {
             this.pose = { x: position.x, y: position.y, yawRad: yawFromQuaternion(orientation), frameId: odom.header.frame_id };
             this.twist = { vx: linear.x, vy: linear.y, wz: angular.z };
             for (const cb of this.poseSubscribers) cb(this.pose, this.twist);
@@ -505,6 +620,12 @@ export class LiveRobotDataSource implements RobotDataSource {
           frameId = odom.header.frame_id;
           summary = odom;
           break;
+        }
+        default: {
+          const decoded = summarizeRosMessage(channel, payload);
+          summary = decoded.summary;
+          frameId = decoded.frameId;
+          note = decoded.note;
         }
       }
     } catch (error) {
@@ -519,14 +640,14 @@ export class LiveRobotDataSource implements RobotDataSource {
     this.received.set(topic, { now, sinceUpdate: publish ? now : previous.sinceUpdate, hz, frameId, note, summary });
     if (publish) for (const listener of this.topicSubscribers.get(topic) ?? []) listener(summary);
     const isTransformUpdate = channel.schemaName === TF_TYPE || channel.schemaName === ALIGNMENT_TYPE;
-    if (!previous || previous.note !== note || (this.simulation && recovered) ||
+    if (!previous || previous.note !== note || recovered ||
         (isTransformUpdate && this.frameSignature(now) !== this.lastFrameSignature)) this.refreshTopics();
   }
 
   private recordDecoderError(topic: string, message: string) {
     if (this.decoderErrors.get(topic) === message) return;
     this.decoderErrors.set(topic, message);
-    if (this.simulation) this.refreshTopics();
+    this.refreshTopics();
   }
 
   private checkA2wBodyStamp(edges: ReturnType<typeof decodeTf>) {
@@ -534,7 +655,7 @@ export class LiveRobotDataSource implements RobotDataSource {
       if (edge.parentFrame !== 'camera_init' || edge.childFrame !== 'body' || edge.stampNs === undefined) continue;
       if (this.bodyStamp !== undefined && this.bodyStamp - edge.stampNs > A2W_LIVE_CONFIG.clockRewindNs) {
         this.resetScene();
-        this.syncTopics(STATIC_TF);
+        this.syncTopics(new Set([STATIC_TF]));
         this.syncTopics();
       }
       if (this.bodyStamp === undefined || edge.stampNs > this.bodyStamp) this.bodyStamp = edge.stampNs;
@@ -542,9 +663,56 @@ export class LiveRobotDataSource implements RobotDataSource {
   }
 
   private isAligned(now: number) {
-    if (this.simulation) return true;
-    const expectsLocalizer = this.catalog.some((channel) => channel.topic === ALIGNMENT) || this.alignment !== undefined;
+    if (!this.a2w) return true;
+    const expectsLocalizer = this.catalog.get(ALIGNMENT)?.schemaName === ALIGNMENT_TYPE || this.alignment !== undefined;
     return !expectsLocalizer || (this.alignment?.state === 4 && now < this.alignmentExpiry);
+  }
+
+  private updateMarkers(topic: string, updates: ReturnType<typeof decodeSceneMarkers>['updates'], now: number) {
+    const next = new Map(this.markers.get(topic)?.entries);
+    this.expireMarkers(next, now);
+    for (const { key, ns, action, stamp, marker, lifetimeNs } of updates) {
+      if (this.aheadOfSimulationClock(stamp)) continue;
+      if (action === 3) {
+        if (ns) {
+          for (const [id, { namespace }] of next) if (namespace === ns) next.delete(id);
+        } else {
+          next.clear();
+        }
+      } else if (action === 2 || (action === 0 && !marker)) {
+        next.delete(key);
+      } else if (action === 0 && marker) {
+        const expiresAtNs = lifetimeNs > 0n && this.simClockStamp !== undefined ? this.simClockStamp + lifetimeNs : undefined;
+        const expiresAtMs = lifetimeNs > 0n && expiresAtNs === undefined ? now + Number(lifetimeNs) / 1e6 : Infinity;
+        next.set(key, { namespace: ns, marker, expiresAtNs, expiresAtMs });
+      }
+    }
+    const count = [...next.values()].reduce((total, { marker }) => total + marker.points.length, 0);
+    if (next.size > MAX_ACTIVE_MARKERS || count > MAX_ACTIVE_MARKER_POINTS) {
+      throw new Error('活动 Marker 数量或点数超过上限');
+    }
+    const snapshot = Array.from(next.values(), ({ marker }) => marker);
+    this.markers.set(topic, { entries: next, snapshot });
+    return snapshot;
+  }
+
+  private activeMarkers(state: MarkerTopic, now: number) {
+    if (this.expireMarkers(state.entries, now)) {
+      state.snapshot = Array.from(state.entries.values(), ({ marker }) => marker);
+    }
+    return state.snapshot;
+  }
+
+  private expireMarkers(markers: Map<string, StoredMarker>, now: number) {
+    let expired = false;
+    for (const [key, { expiresAtMs, expiresAtNs }] of markers) {
+      const clock = this.simClockStamp;
+      if (now >= expiresAtMs || (expiresAtNs !== undefined && clock !== undefined && clock >= expiresAtNs)) {
+        markers.delete(key);
+        expired = true;
+      }
+    }
+    return expired;
   }
 
   private dropTopic(topic: string) {
@@ -552,6 +720,8 @@ export class LiveRobotDataSource implements RobotDataSource {
     this.decoderErrors.delete(topic);
     delete this.paths[topic];
     delete this.clouds[topic];
+    delete this.grids[topic];
+    this.markers.delete(topic);
     this.cloudBuffers.delete(topic);
     if (hadMessage) for (const cb of this.topicSubscribers.get(topic) ?? []) cb(null);
   }
@@ -559,29 +729,26 @@ export class LiveRobotDataSource implements RobotDataSource {
   private clearLocal() {
     this.localKey = undefined;
     this.localExpiresAt = 0;
-    this.dropTopic(A2W_TOPICS.scan);
+    delete this.paths[A2W_TOPICS.scan];
   }
 
   private clearNavigation() {
-    for (const topic of PATHS) this.dropTopic(topic);
+    for (const topic of PATHS) delete this.paths[topic];
     this.clearLocal();
   }
 
-  private resetScene(preserveStaticTf = false) {
+  private resetScene({ preserveStaticTf = false, preserveGrids = false } = {}) {
     this.sceneEpoch++;
     this.clouds = {};
     this.paths = {};
-    const staticSample = preserveStaticTf ? this.received.get(STATIC_TF) : undefined;
-    this.received.clear();
+    const keepSamples = new Set(preserveGrids ? Object.keys(this.grids) : []);
+    if (!preserveGrids) this.grids = {};
+    this.markers.clear();
+    if (preserveStaticTf) keepSamples.add(STATIC_TF);
+    for (const topic of this.received.keys()) if (!keepSamples.has(topic)) this.received.delete(topic);
     this.decoderErrors.clear();
-    this.knownFrames.clear();
     if (preserveStaticTf) {
       this.frames.clearDynamic();
-      if (staticSample) this.received.set(STATIC_TF, staticSample);
-      for (const { parentFrame, childFrame } of this.frames.getEdges(performance.now())) {
-        this.knownFrames.add(parentFrame);
-        this.knownFrames.add(childFrame);
-      }
     } else {
       this.frames.clear();
     }
@@ -596,7 +763,7 @@ export class LiveRobotDataSource implements RobotDataSource {
     this.twist = ZERO_TWIST;
     for (const cb of this.poseSubscribers) cb(this.pose, this.twist);
     for (const [topic, listeners] of this.topicSubscribers) {
-      if (preserveStaticTf && topic === STATIC_TF) continue;
+      if (keepSamples.has(topic)) continue;
       for (const cb of listeners) cb(null);
     }
   }
@@ -610,7 +777,7 @@ export class LiveRobotDataSource implements RobotDataSource {
   }
 
   private ensureMaps() {
-    if (this.simulation || this.status !== 'connected' || this.mapLoaded || this.mapRequest ||
+    if (!this.a2w || this.status !== 'connected' || this.mapLoaded || this.mapRequest ||
       !ASSETS.some((topic) => this.layerTopics.has(topic))) return;
     const controller = new AbortController();
     this.mapRequest = controller;
@@ -638,34 +805,29 @@ export class LiveRobotDataSource implements RobotDataSource {
     const aligned = this.isAligned(now);
     const active = this.frames.getEdges(now, aligned)
       .map(({ parentFrame, childFrame, isStatic }) => [parentFrame, childFrame, isStatic]);
-    return JSON.stringify([active, aligned, [...this.knownFrames]]);
+    return JSON.stringify([active, aligned, [...this.frames.getKnownFrames()]]);
   }
 
   private refreshTopics() {
     const now = performance.now();
-    const named = new Map<string, FoxgloveChannel>();
-    for (const channel of this.catalog) {
-      const prior = named.get(channel.topic);
-      if (this.simulation && prior && this.isCompatible(prior)) continue;
-      named.set(channel.topic, channel);
-    }
-    const topics = [...new Set([...Object.keys(this.topicTypes), ...named.keys()])];
+    const topics = [...new Set([...Object.keys(this.topicTypes), ...this.catalog.keys()])];
     const next: TopicMeta[] = topics.map((name) => {
-      const channel = named.get(name);
+      const channel = this.catalog.get(name);
       const sample = this.received.get(name);
       const messageType = channel?.schemaName ?? this.topicTypes[name];
       const decoderError = this.decoderErrors.get(name);
       const elapsed = now - (sample?.now ?? 0);
-      const expired = name === A2W_TOPICS.scan ? now >= this.localExpiresAt : !this.staticTopics.has(name) &&
+      const markers = this.markers.get(name);
+      const sceneDataRetained = Boolean(this.grids[name]) || Boolean(markers && this.activeMarkers(markers, now).length > 0);
+      const expired = this.a2w && name === A2W_TOPICS.scan && this.localExpiresAt > 0 ?
+        now >= this.localExpiresAt : !sceneDataRetained && !this.staticTopics.has(name) &&
         (this.simulation || messageType !== PATH_TYPE) && elapsed > this.config.streamTimeoutMs;
-      if (channel && !this.isCompatible(channel)) {
-        return { name, messageType, status: 'type_mismatch', hz: 0, note: '频道编码或 ROS 消息类型不兼容' };
-      }
+      const mismatch = channel && !this.isSceneCompatible(channel);
       return {
-        name, messageType, frameId: sample?.frameId,
+        name, messageType, advertised: channel !== undefined, frameId: sample?.frameId,
         hz: !expired && sample && elapsed <= this.config.streamTimeoutMs ? Math.round(sample.hz * 10) / 10 : 0,
-        status: sample && !expired && !decoderError ? 'active' : 'no_data',
-        note: decoderError ?? (!channel ? '网关未发现该话题' : sample && expired ? '数据已过期' :
+        status: mismatch ? 'type_mismatch' : sample && !expired && !decoderError ? 'active' : 'no_data',
+        note: decoderError ?? (!channel ? '网关未发现该话题' : mismatch ? '频道编码或 ROS 消息类型与预设图层不兼容' : sample && expired ? '数据已过期' :
           sample?.note ?? (sample ? undefined : this.simulation ? '等待仿真数据' : '等待消息')),
       };
     });

@@ -1,102 +1,110 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import {
-  Box,
-  Camera,
-  Check,
-  Info,
-  Link2,
-  Lock,
-  Radio,
-  Save,
-  Shield,
-  Wifi,
-  X,
-} from 'lucide-react';
+import { Box, Camera, Check, Info, Link2, Radio, Shield, Wifi, X } from 'lucide-react';
 import { useUiStore } from '@/app/uiStore';
-import {
-  DISCOVERY_MODE_OPTIONS,
-  NETWORK_VALIDATION,
-  PHASE_NOTICES,
-  ROS_BRIDGE_OPTIONS,
-  VIDEO_CHANNEL_OPTIONS,
-} from '@/config/workbenchConfig';
+import { DISCOVERY_MODE_OPTIONS, NETWORK_VALIDATION, PHASE_NOTICES } from '@/config/workbenchConfig';
 import { LIVE_PROFILES, WORKBENCH_PRESETS } from '@/config/presetRegistry';
-import type { LiveProfileId, ManualConnectionDraft } from '@/data/contracts';
-import { useConnectionTargetSwitch, useDataSource } from '@/data/useDataSource';
+import { getManualGatewayUrl, useConnectionTarget, useDataSource, type ManualGatewayProfile } from '@/data/useDataSource';
+import { ManualGatewaySettings } from '@/features/connection/ManualGatewaySettings';
 import { useDeviceStatus } from '@/features/connection/useDeviceStatus';
-import { validateDomainId, validateIpv4, validatePort } from '@/features/viewport/rosMath';
+import './connection.css';
+
+const BUILT_IN_GATEWAYS = ['a2w', 'go2_sim'] as const;
+
+function DemoDevices({ onConnect }: { onConnect: () => void }) {
+  const source = useDataSource();
+  const devices = source.listDevices();
+  const defaultDiscoveryMode = useUiStore((state) => state.manualDraft.discoveryMode);
+  const [discoveryMode, setDiscoveryMode] = useState(defaultDiscoveryMode);
+  const [selectedId, setSelectedId] = useState(() => source.getActiveDevice()?.id ?? devices[0]?.id ?? '');
+  const selectedDiscovery = DISCOVERY_MODE_OPTIONS.find(({ id }) => id === discoveryMode);
+
+  return (
+    <section className="wb-connection-stack" aria-labelledby="demo-discovery-heading">
+      <div className="wb-connection-line">
+        <h3 className="wb-connection-heading" id="demo-discovery-heading">局域网设备发现</h3>
+        <span className="wb-badge">{devices.length} 台示例设备</span>
+      </div>
+      <div className="wb-segmented" role="tablist" aria-label="局域网发现方案">
+        {DISCOVERY_MODE_OPTIONS.map(({ id, label }) => (
+          <button key={id} type="button" role="tab" className="wb-segmented-btn"
+            aria-selected={discoveryMode === id} data-active={discoveryMode === id} onClick={() => setDiscoveryMode(id)}>
+            {id === 'mdns' && <Radio size={12} className="wb-discovery-radio" />}{label}
+          </button>
+        ))}
+      </div>
+      <div className="wb-connection-line">
+        <input className="wb-input" readOnly aria-label="发现范围示例"
+          value={discoveryMode === 'subnet' ? NETWORK_VALIDATION.defaultSubnetLabel : '_ros-workbench._tcp.local（示例 mDNS 服务名）'} />
+        <button type="button" className="wb-btn" disabled title="真实局域网探测将在第二阶段由网关或 mDNS 服务执行">
+          <Wifi size={14} />{discoveryMode === 'subnet' ? '扫描局域网' : '监听广播'}
+        </button>
+      </div>
+      <div className="wb-card wb-connection-line wb-discovery-notice">
+        <Info size={15} />{PHASE_NOTICES.noNetworkScan}
+      </div>
+      <div className="wb-connection-stack wb-demo-devices">
+        {devices.map((device) => {
+          const selected = selectedId === device.id;
+          return (
+            <button key={device.id} type="button" className="wb-device-card" data-selected={selected}
+              disabled={!device.agentReady} onClick={() => setSelectedId(device.id)}>
+              <div className="wb-connection-line">
+                <div className="wb-discovery-icon" data-selected={selected}>
+                  {device.agentReady ? <Box size={20} /> : <Camera size={20} />}
+                </div>
+                <div>
+                  <div className="wb-discovery-name">{device.name}</div>
+                  <div className="wb-mono wb-discovery-address">{device.ip}</div>
+                  <div className="wb-hint">{device.description}</div>
+                </div>
+              </div>
+              <div className="wb-discovery-status">
+                <span className="wb-badge" data-tone={device.agentReady ? 'accent' : 'neutral'}>
+                  {device.agentReady ? 'Agent 就绪 · 示例' : '未安装 Agent'}
+                </span>
+                {selected && <Check size={15} color="var(--color-accent)" />}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+      <div className="wb-hint wb-connection-line"><Shield size={13} />{selectedDiscovery?.description}</div>
+      <div>
+        <button type="button" className="wb-btn" disabled={!selectedId} onClick={() => { if (source.connect(selectedId)) onConnect(); }}>
+          <Check size={14} />切换该演示设备
+        </button>
+      </div>
+    </section>
+  );
+}
 
 export function ConnectionModal() {
   const source = useDataSource();
   const { device: activeDevice, status, message } = useDeviceStatus();
-  const setConnectionTarget = useConnectionTargetSwitch();
-  const presetId = useUiStore((s) => s.presetId);
-  const setPresetId = useUiStore((s) => s.setPresetId);
+  const connection = useConnectionTarget();
+  const presetId = useUiStore((state) => state.presetId);
+  const setPresetId = useUiStore((state) => state.setPresetId);
+  const open = useUiStore((state) => state.connectionModalOpen);
+  const setOpen = useUiStore((state) => state.setConnectionModalOpen);
   const isLive = source.mode === 'live';
   const currentProfileId = source.liveProfile ?? 'a2w';
   const currentProfile = LIVE_PROFILES[currentProfileId];
-  const open = useUiStore((s) => s.connectionModalOpen);
-  const setOpen = useUiStore((s) => s.setConnectionModalOpen);
-  const storedDraft = useUiStore((s) => s.manualDraft);
-  const saveManualDraft = useUiStore((s) => s.saveManualDraft);
+  const activeGateway = typeof connection?.target === 'object' ? connection.target.gateway : undefined;
+  const [liveDevice] = isLive ? source.listDevices() : [];
+  const sessionName = activeDevice?.name ?? liveDevice?.name ?? currentProfile.gateway;
 
-  const devices = source.listDevices();
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string>(activeDevice?.id ?? devices[0]?.id ?? '');
-  const [draft, setDraft] = useState<ManualConnectionDraft>(storedDraft);
-  const [portText, setPortText] = useState<string>(String(storedDraft.port));
-  const [domainText, setDomainText] = useState<string>(String(storedDraft.domainId));
-  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  function connectManualGateway(gateway: ManualGatewayProfile) {
+    if (!connection) return;
+    if (presetId === 'default') setPresetId('custom');
+    connection.switchTarget({ profile: 'generic', gateway });
+  }
 
-  useEffect(() => {
-    if (open) {
-      setSelectedDeviceId(activeDevice?.id ?? devices[0]?.id ?? '');
-      setDraft(storedDraft);
-      setPortText(String(storedDraft.port));
-      setDomainText(String(storedDraft.domainId));
-      setSavedNotice(null);
-    }
-  }, [open, activeDevice, devices, storedDraft]);
-
-  const ipCheck = validateIpv4(draft.ip);
-  const parsedPort = Number(portText);
-  const portCheck = validatePort(parsedPort);
-  const parsedDomain = Number(domainText);
-  const domainCheck = validateDomainId(parsedDomain);
-  const draftValid = ipCheck.valid && portCheck.valid && domainCheck.valid;
-
-  const selectedBridgeInfo = ROS_BRIDGE_OPTIONS.find((o) => o.id === draft.rosBridge);
-  const selectedVideoInfo = VIDEO_CHANNEL_OPTIONS.find((o) => o.id === draft.videoChannel);
-  const selectedDiscoveryInfo = DISCOVERY_MODE_OPTIONS.find((o) => o.id === draft.discoveryMode);
-
-  const handleSaveDraft = () => {
-    if (!draftValid) return;
-    saveManualDraft({
-      ...draft,
-      ip: draft.ip.trim(),
-      port: parsedPort,
-      domainId: parsedDomain,
-    });
-    setSavedNotice('地址与二期通道草稿已保存到本地（未发起真实网络连接）');
-  };
-
-  const handleConfirmDemoDevice = () => {
-    if (source.connect(selectedDeviceId)) {
-      setOpen(false);
-    }
-  };
-
-  const selectGateway = (id: LiveProfileId) => {
-    if (WORKBENCH_PRESETS[presetId].liveProfile !== id) setPresetId(LIVE_PROFILES[id].initialPreset);
-    setConnectionTarget?.(id);
-  };
-
-  const gatewayButton = (id: LiveProfileId) => (
-    <button type="button" className="wb-btn" disabled={!setConnectionTarget}
-      onClick={() => selectGateway(id)}>
-      <Link2 size={14} />连接 {id === 'a2w' ? 'A2W 网关' : LIVE_PROFILES[id].gateway}（只读）
-    </button>
-  );
+  function selectGateway(id: typeof BUILT_IN_GATEWAYS[number]) {
+    if (!connection) return;
+    if (WORKBENCH_PRESETS[presetId].liveProfile !== id && presetId !== 'custom') setPresetId(LIVE_PROFILES[id].initialPreset);
+    connection.switchTarget(id);
+  }
 
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
@@ -104,331 +112,75 @@ export function ConnectionModal() {
         <Dialog.Overlay className="wb-modal-overlay" />
         <Dialog.Content className="wb-modal-content">
           <div className="wb-modal-header">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div className="wb-connection-line wb-connection-title">
               <Wifi size={22} color="var(--color-accent)" />
               <div>
-                <Dialog.Title style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>
-                  连接机器人
-                </Dialog.Title>
-                <Dialog.Description
-                  style={{ margin: '4px 0 0', fontSize: 11.5, color: 'var(--color-secondary)' }}
-                >
-                  {isLive ? `通过${currentProfile.gateway}订阅 ROS 2 图层` : '选择演示设备，或连接已配置的只读网关'}
-                </Dialog.Description>
+                <Dialog.Title>连接机器人</Dialog.Title>
+                <Dialog.Description>连接只读 ROS 2 网关或切换内置演示设备。</Dialog.Description>
               </div>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span className="wb-badge" data-tone="warning">
-                {isLive ? currentProfile.badge : '原型示例 · 未探测网络'}
-              </span>
+            <div className="wb-connection-line">
+              <span className="wb-badge" data-tone="warning">{isLive ? currentProfile.badge : '演示 · 未探测网络'}</span>
               <Dialog.Close asChild>
-                <button type="button" className="wb-icon-btn" aria-label="关闭弹窗">
-                  <X size={16} />
-                </button>
+                <button type="button" className="wb-icon-btn" aria-label="关闭弹窗"><X size={16} /></button>
               </Dialog.Close>
             </div>
           </div>
 
           <div className="wb-modal-body">
-            {isLive ? (
-              <section className="wb-card" aria-label={currentProfile.gateway}>
-                <strong>{currentProfile.gateway}</strong>
-                <p role="status">{message || (status === 'connected' ? '已连接' : '已断开')}</p>
-                <p className="wb-hint">该会话仅接收图层数据。ROS Domain 由网关及其上游 ROS 进程决定。</p>
-                {status === 'connected' ? (
-                  <button type="button" className="wb-btn" onClick={() => source.disconnect()}>断开当前会话</button>
-                ) : (
-                  <button type="button" className="wb-btn" disabled={!selectedDeviceId}
-                    onClick={() => source.connect(selectedDeviceId)}>重新连接 {currentProfile.gateway}</button>
-                )}
-                {' '}{gatewayButton(currentProfileId === 'a2w' ? 'go2_sim' : 'a2w')}
-              </section>
-            ) : (
-            <div className="wb-modal-cols">
-              {/* Left: Discovery & Virtual Devices */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <strong style={{ fontSize: 13.5 }}>局域网设备发现</strong>
-                  <span className="wb-badge">{devices.length} 台示例设备</span>
-                </div>
-
-                <div className="wb-segmented" role="tablist" aria-label="局域网发现方案">
-                  {DISCOVERY_MODE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={draft.discoveryMode === opt.id}
-                      className="wb-segmented-btn"
-                      data-active={draft.discoveryMode === opt.id}
-                      onClick={() => setDraft((d) => ({ ...d, discoveryMode: opt.id }))}
-                    >
-                      {opt.id === 'mdns' && (
-                        <Radio size={12} style={{ verticalAlign: '-2px', marginRight: 5 }} />
-                      )}
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <input
-                    type="text"
-                    className="wb-input"
-                    readOnly
-                    value={
-                      draft.discoveryMode === 'subnet'
-                        ? NETWORK_VALIDATION.defaultSubnetLabel
-                        : '_ros-workbench._tcp.local（示例 mDNS 服务名）'
-                    }
-                    aria-label="发现范围示例"
-                  />
-                  <button
-                    type="button"
-                    className="wb-btn"
-                    disabled
-                    title="真实局域网探测将在第二阶段由网关或 mDNS 服务执行"
-                  >
-                    <Wifi size={14} />
-                    {draft.discoveryMode === 'subnet' ? '扫描局域网' : '监听广播'}
-                  </button>
-                </div>
-
-                <div
-                  className="wb-card"
-                  style={{
-                    background: 'var(--color-warn-bg)',
-                    borderColor: 'var(--color-warn-bd)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    fontSize: 11,
-                  }}
-                >
-                  <Info size={15} color="var(--color-warning)" style={{ flexShrink: 0 }} />
-                  <span>{PHASE_NOTICES.noNetworkScan}</span>
-                </div>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {devices.map((dev) => {
-                    const isSelected = selectedDeviceId === dev.id;
-                    return (
-                      <button
-                        key={dev.id}
-                        type="button"
-                        className="wb-device-card"
-                        data-selected={isSelected}
-                        disabled={!dev.agentReady}
-                        onClick={() => setSelectedDeviceId(dev.id)}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                          <div
-                            style={{
-                              width: 40,
-                              height: 40,
-                              borderRadius: 8,
-                              display: 'grid',
-                              placeItems: 'center',
-                              background: isSelected ? '#203b48' : 'var(--color-raised)',
-                              color: isSelected ? 'var(--color-accent)' : 'var(--color-secondary)',
-                            }}
-                          >
-                            {dev.agentReady ? <Box size={20} /> : <Camera size={20} />}
-                          </div>
-                          <div>
-                            <div style={{ fontWeight: 600, fontSize: 13 }}>{dev.name}</div>
-                            <div className="wb-mono" style={{ fontSize: 11, color: 'var(--color-secondary)' }}>
-                              {dev.ip}
-                            </div>
-                            <div className="wb-hint">{dev.description}</div>
-                          </div>
-                        </div>
-                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
-                          <span
-                            className="wb-badge"
-                            data-tone={dev.agentReady ? 'accent' : 'neutral'}
-                          >
-                            {dev.agentReady ? 'Agent 就绪 · 示例' : '未安装 Agent'}
-                          </span>
-                          {isSelected && <Check size={15} color="var(--color-accent)" />}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="wb-hint" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <Shield size={13} />
-                  <span>{selectedDiscoveryInfo?.description}</span>
-                </div>
-              </div>
-
-              {/* Right: Manual Draft & Phase 2 Channel Options */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <strong style={{ fontSize: 13.5 }}>手动连接与二期通道配置</strong>
-
-                <div>
-                  <label className="wb-field-label" htmlFor="manual-ip-input">
-                    机器人 / 网关 IP
-                  </label>
-                  <input
-                    id="manual-ip-input"
-                    type="text"
-                    className="wb-input wb-input-mono"
-                    value={draft.ip}
-                    onChange={(e) => {
-                      setDraft((d) => ({ ...d, ip: e.target.value }));
-                      setSavedNotice(null);
-                    }}
-                  />
-                  {!ipCheck.valid && <div className="wb-error">{ipCheck.error}</div>}
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                  <div>
-                    <label className="wb-field-label" htmlFor="manual-port-input">
-                      端口
-                    </label>
-                    <input
-                      id="manual-port-input"
-                      type="number"
-                      className="wb-input wb-input-mono"
-                      value={portText}
-                      onChange={(e) => {
-                        setPortText(e.target.value);
-                        setSavedNotice(null);
-                      }}
-                    />
-                    {!portCheck.valid && <div className="wb-error">{portCheck.error}</div>}
-                  </div>
-
-                  <div>
-                    <label className="wb-field-label" htmlFor="manual-domain-input">
-                      ROS Domain ({NETWORK_VALIDATION.domainId.min}–{NETWORK_VALIDATION.domainId.max})
-                    </label>
-                    <input
-                      id="manual-domain-input"
-                      type="number"
-                      className="wb-input wb-input-mono"
-                      value={domainText}
-                      onChange={(e) => {
-                        setDomainText(e.target.value);
-                        setSavedNotice(null);
-                      }}
-                    />
-                    {!domainCheck.valid && <div className="wb-error">{domainCheck.error}</div>}
-                    {domainCheck.valid && domainCheck.warning && (
-                      <div className="wb-warning-text">{domainCheck.warning}</div>
+            <div className="wb-modal-cols wb-connection-columns">
+              <div className="wb-connection-stack">
+                {isLive ? (
+                  <section className="wb-card wb-connection-stack" aria-label="当前网关会话">
+                    <h3 className="wb-connection-heading">{sessionName}</h3>
+                    {activeGateway && (
+                      <div className="wb-hint wb-connection-endpoint">
+                        <code>{getManualGatewayUrl(activeGateway)}</code> · 配置 Domain {activeGateway.domainId}
+                      </div>
                     )}
-                  </div>
-                </div>
-
-                <div>
-                  <label className="wb-field-label" htmlFor="ros-bridge-select">
-                    ROS 数据桥（二期契约可选）
-                  </label>
-                  <select
-                    id="ros-bridge-select"
-                    className="wb-select"
-                    value={draft.rosBridge}
-                    onChange={(e) =>
-                      setDraft((d) => ({
-                        ...d,
-                        rosBridge: e.target.value as ManualConnectionDraft['rosBridge'],
-                      }))
-                    }
-                  >
-                    {ROS_BRIDGE_OPTIONS.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        [{opt.badge}] {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                  {selectedBridgeInfo && (
-                    <div className="wb-hint" style={{ marginTop: 4, color: 'var(--color-accent)' }}>
-                      {selectedBridgeInfo.description}
+                    <p className="wb-connection-note" role="status">{message || (status === 'connected' ? '已连接' : '已断开')}</p>
+                    <div className="wb-connection-actions wb-connection-actions-start">
+                      {activeDevice && (
+                        <button type="button" className="wb-btn" onClick={() => source.disconnect()}>
+                          {status === 'connected' ? '断开当前会话' : '停止连接'}
+                        </button>
+                      )}
+                      {status !== 'connected' && liveDevice && (
+                        <button type="button" className="wb-btn" onClick={() => source.connect(liveDevice.id)}>重新连接 {sessionName}</button>
+                      )}
                     </div>
-                  )}
-                </div>
-
-                <div>
-                  <label className="wb-field-label" htmlFor="video-channel-select">
-                    视频通道（二期契约可选）
-                  </label>
-                  <select
-                    id="video-channel-select"
-                    className="wb-select"
-                    value={draft.videoChannel}
-                    onChange={(e) =>
-                      setDraft((d) => ({
-                        ...d,
-                        videoChannel: e.target.value as ManualConnectionDraft['videoChannel'],
-                      }))
-                    }
-                  >
-                    {VIDEO_CHANNEL_OPTIONS.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        [{opt.badge}] {opt.label}
-                      </option>
+                  </section>
+                ) : <DemoDevices onConnect={() => setOpen(false)} />}
+                <section className="wb-connection-stack" aria-labelledby="builtin-gateways-heading">
+                  <h3 className="wb-connection-heading" id="builtin-gateways-heading">内置只读网关</h3>
+                  <div className="wb-connection-actions wb-connection-actions-start">
+                    {BUILT_IN_GATEWAYS.filter((id) => !isLive || id !== currentProfileId).map((id) => (
+                      <button key={id} type="button" className="wb-btn" disabled={!connection || connection.loading}
+                        onClick={() => selectGateway(id)}>
+                        <Link2 size={14} />连接 {id === 'a2w' ? 'A2W 网关' : LIVE_PROFILES[id].gateway}
+                      </button>
                     ))}
-                  </select>
-                  {selectedVideoInfo && (
-                    <div className="wb-hint" style={{ marginTop: 4, color: 'var(--color-accent)' }}>
-                      {selectedVideoInfo.description}
-                    </div>
-                  )}
-                </div>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <button
-                    type="button"
-                    className="wb-btn"
-                    disabled={!draftValid}
-                    onClick={handleSaveDraft}
-                  >
-                    <Save size={14} />
-                    保存地址草稿
-                  </button>
-                  {savedNotice && (
-                    <div style={{ fontSize: 10.5, color: 'var(--color-accent)' }}>{savedNotice}</div>
-                  )}
-                  {gatewayButton('a2w')}
-                  {gatewayButton('go2_sim')}
-                </div>
-
-                <div className="wb-card" style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 11 }}>
-                    <Lock size={14} color="var(--color-muted)" />
-                    二期只读接入 · 后端统一鉴权
                   </div>
-                  <div className="wb-hint">• 支持模式 A 单机直连 / 模式 B 中控网关</div>
-                  <div className="wb-hint">• 实际协议与视频源在真机对接清单中拍板</div>
-                </div>
+                </section>
               </div>
+              <ManualGatewaySettings activeGatewayId={activeGateway?.id}
+                onConnect={connection && !connection.loading ? connectManualGateway : undefined} />
             </div>
-            )}
           </div>
 
           <div className="wb-modal-footer">
-            <span className="wb-hint">{isLive ? '实时数据由网关授权' : '内置设备使用本地演示数据'}</span>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <Dialog.Close asChild>
-                <button type="button" className="wb-btn">
-                  取消
-                </button>
-              </Dialog.Close>
-              {isLive ? (
-                <button type="button" className="wb-btn wb-btn-primary" disabled={!setConnectionTarget}
-                  onClick={() => {
-                    setPresetId('default');
-                    setConnectionTarget?.('mock');
-                  }}>返回演示</button>
-              ) : (
-                <button type="button" className="wb-btn wb-btn-primary" onClick={handleConfirmDemoDevice}>
-                  <Check size={14} />
-                  切换该演示设备
-                </button>
+            {connection?.error ? <span className="wb-error" role="alert">{connection.error}</span> :
+              <span className="wb-hint" role={connection?.loading ? 'status' : undefined}>
+                {connection?.loading ? '正在加载网关会话…' : '实时数据由只读网关提供'}
+              </span>}
+            <div className="wb-connection-actions">
+              {isLive && (
+                <button type="button" className="wb-btn" disabled={!connection || connection.loading} onClick={() => {
+                  setPresetId('default');
+                  connection?.switchTarget('mock');
+                }}>返回演示</button>
               )}
+              <Dialog.Close asChild><button type="button" className="wb-btn">关闭</button></Dialog.Close>
             </div>
           </div>
         </Dialog.Content>

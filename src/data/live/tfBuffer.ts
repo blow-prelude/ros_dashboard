@@ -70,14 +70,27 @@ const a2wTfPolicy: TfPolicy = { ...A2W_LIVE_CONFIG, worldFrame: 'camera_init' };
 
 export class TfBuffer {
   private readonly tracks = new Map<string, Track>();
+  private readonly knownFrames = new Set<string>();
 
   constructor(private readonly policy: TfPolicy = a2wTfPolicy) {}
 
-  clear() { this.tracks.clear(); }
+  clear() {
+    this.tracks.clear();
+    this.knownFrames.clear();
+  }
+
+  getKnownFrames(): ReadonlySet<string> { return this.knownFrames; }
 
   clearDynamic() {
+    this.knownFrames.clear();
     for (const [key, { recent }] of this.tracks) {
-      if (!recent[0].isStatic) this.tracks.delete(key);
+      const { parentFrame, childFrame, isStatic } = recent[0];
+      if (isStatic) {
+        this.knownFrames.add(parentFrame);
+        this.knownFrames.add(childFrame);
+      } else {
+        this.tracks.delete(key);
+      }
     }
   }
 
@@ -89,6 +102,8 @@ export class TfBuffer {
         if (this.tracks.size >= MAX_TF_EDGES) continue;
         track = { recent: [], receivedAt };
         this.tracks.set(key, track);
+        this.knownFrames.add(edge.parentFrame);
+        this.knownFrames.add(edge.childFrame);
       }
       const latest = track.recent.at(-1);
       if (!edge.isStatic && latest?.stampNs !== undefined && edge.stampNs !== undefined && edge.stampNs <= latest.stampNs) continue;

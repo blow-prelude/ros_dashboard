@@ -1,7 +1,15 @@
 import { createContext, useCallback, useContext, useSyncExternalStore } from 'react';
 import type { LiveProfileId, RobotDataSource } from '@/data/contracts';
 import type { LocalMapSource } from '@/data/maps/localMapSource';
+import type { ManualGatewayProfile } from '@/data/manualGateway';
+
+export { getPersistentSceneTransform } from '@/data/sceneTransforms';
+export { getTfDisplayFrames } from '@/data/tfFrames';
 export type { LocalMap } from '@/data/maps/localMapSource';
+export {
+  getManualGatewayConnectionError, getManualGatewayUrl, loadManualGatewayProfiles,
+  saveManualGatewayProfiles, validateManualGateway, type ManualGatewayForm, type ManualGatewayProfile,
+} from '@/data/manualGateway';
 
 export const DataSourceContext = createContext<RobotDataSource | null>(null);
 
@@ -13,12 +21,17 @@ export function useDataSource(): RobotDataSource {
   return ctx;
 }
 
-export type ConnectionTarget = 'mock' | LiveProfileId;
+export type ConnectionTarget = 'mock' | Exclude<LiveProfileId, 'generic'> | { profile: 'generic'; gateway: ManualGatewayProfile };
 
-export const ConnectionTargetContext = createContext<((target: ConnectionTarget) => void) | null>(null);
+export const ConnectionTargetContext = createContext<{
+  target: ConnectionTarget;
+  switchTarget: (target: ConnectionTarget) => void;
+  loading: boolean;
+  error: string;
+} | null>(null);
 export const LocalMapContext = createContext<LocalMapSource | null>(null);
 
-export function useConnectionTargetSwitch() {
+export function useConnectionTarget() {
   return useContext(ConnectionTargetContext);
 }
 

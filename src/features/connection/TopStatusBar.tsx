@@ -11,7 +11,7 @@ import {
 import { useUiStore } from '@/app/uiStore';
 import { PHASE_NOTICES } from '@/config/workbenchConfig';
 import { LIVE_PROFILES } from '@/config/presetRegistry';
-import { useDataSource } from '@/data/useDataSource';
+import { useConnectionTarget, useDataSource } from '@/data/useDataSource';
 import { useDeviceStatus } from '@/features/connection/useDeviceStatus';
 
 function formatClock(epochMs: number): string {
@@ -23,6 +23,8 @@ export function TopStatusBar() {
   const source = useDataSource();
   const isLive = source.mode === 'live';
   const liveProfile = LIVE_PROFILES[source.liveProfile ?? 'a2w'];
+  const connection = useConnectionTarget();
+  const liveDomain = typeof connection?.target === 'object' ? connection.target.gateway.domainId : undefined;
   const { status, device, hardware, message } = useDeviceStatus();
   const layoutTier = useUiStore((s) => s.layoutTier);
   const activeDrawer = useUiStore((s) => s.activeDrawer);
@@ -97,7 +99,10 @@ export function TopStatusBar() {
         {isLive ? (
           <div className="wb-device-select-wrap" title={message} role="status">
             <span className="wb-status-dot" data-status={status} />
-            <span>{device?.name ?? devices[0]?.name ?? liveProfile.gateway} · {status === 'connected' ? '已连接' : '未连接'}</span>
+            <span className="wb-current-device-name" title={device?.name ?? devices[0]?.name}>
+              {device?.name ?? devices[0]?.name ?? liveProfile.gateway}
+            </span>
+            <span>· {status === 'connected' ? '已连接' : '未连接'}</span>
           </div>
         ) : (
         <div className="wb-device-select-wrap" title="切换内置虚拟演示设备或断开会话">
@@ -129,15 +134,15 @@ export function TopStatusBar() {
           {isNarrow ? '连接' : '连接管理'}
         </button>
 
-        {!isNarrow && !isLive && (
+        {!isNarrow && (!isLive || liveDomain !== undefined) && (
           <button
             type="button"
             className="wb-domain-chip"
             onClick={() => setConnectionModalOpen(true)}
-            title="点击查看或修改 ROS Domain 连接草稿"
+            title={isLive ? '网关配置中的 ROS Domain' : '当前演示设备的 ROS Domain'}
           >
-            <span>Domain</span>
-            <strong>{device ? device.domainId : manualDraft.domainId}</strong>
+            <span>{isLive ? '配置 Domain' : 'Domain'}</span>
+            <strong>{liveDomain ?? device?.domainId ?? manualDraft.domainId}</strong>
           </button>
         )}
       </div>

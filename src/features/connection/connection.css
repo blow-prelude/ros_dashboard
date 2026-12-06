@@ -1,0 +1,131 @@
+.wb-modal-cols.wb-connection-columns {
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+}
+
+.wb-connection-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.wb-connection-line,
+.wb-connection-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wb-connection-line > svg,
+.wb-connection-actions > svg {
+  flex-shrink: 0;
+}
+
+.wb-connection-line > .wb-input {
+  min-width: 0;
+}
+
+.wb-connection-title h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.wb-connection-title p {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  color: var(--color-secondary);
+}
+
+.wb-connection-heading {
+  margin: 0;
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.wb-connection-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.wb-connection-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.wb-connection-actions-start {
+  justify-content: flex-start;
+}
+
+.wb-connection-note {
+  margin: 0;
+}
+
+.wb-connection-endpoint {
+  overflow-wrap: anywhere;
+}
+
+.wb-current-device-name {
+  max-width: clamp(90px, 18vw, 270px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-demo-devices {
+  gap: 8px;
+}
+
+.wb-discovery-notice {
+  font-size: 11px;
+  background: var(--color-warn-bg);
+  border-color: var(--color-warn-bd);
+}
+
+.wb-discovery-notice svg {
+  color: var(--color-warning);
+}
+
+.wb-discovery-radio {
+  vertical-align: -2px;
+  margin-right: 5px;
+}
+
+.wb-discovery-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-raised);
+  color: var(--color-secondary);
+}
+
+.wb-discovery-icon[data-selected='true'] {
+  color: var(--color-accent);
+  background: var(--color-accent-bg);
+}
+
+.wb-discovery-name {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.wb-discovery-address {
+  color: var(--color-secondary);
+  font-size: 11px;
+}
+
+.wb-discovery-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+@media (max-width: 820px) {
+  .wb-modal-cols.wb-connection-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

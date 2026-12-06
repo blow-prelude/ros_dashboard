@@ -17,17 +17,13 @@ import { SCENE_THEME } from '@/config/themeConfig';
 import { CAMERA_PRESETS, LAYER_Z_OFFSETS } from '@/config/workbenchConfig';
 import { LOCAL_MAP_VIEW } from '@/config/localMapViewConfig';
 import { LOCAL_MAP_FRAME } from '@/config/mapImportConfig';
-import { LIVE_PROFILES, WORKBENCH_PRESETS } from '@/config/presetRegistry';
+import { LIVE_PROFILES, matchesLivePreset, WORKBENCH_PRESETS } from '@/config/presetRegistry';
 import type {
-  CostmapLayerConfig,
+  LayerConfig,
   LiveProfileId,
-  OccupancyMapLayerConfig,
   PathLayerConfig,
-  PointCloudLayerConfig,
   Pose2D,
-  RobotModelLayerConfig,
   SceneSnapshot,
-  TfLayerConfig,
 } from '@/data/contracts';
 import { useDataSource, useLocalMapSnapshot, type LocalMap } from '@/data/useDataSource';
 import { useDeviceStatus } from '@/features/connection/useDeviceStatus';
@@ -35,10 +31,10 @@ import { evaluateLayerTopicBinding } from '@/features/layers/layerConfig';
 import {
   computePathLength,
   computeYawFromDrag,
-  invertTransform,
   resolveTfTransform,
 } from '@/features/viewport/rosMath';
 import { GridMapRenderer } from '@/features/viewport/renderers/GridMapRenderer';
+import { gridLayerStyle } from '@/features/viewport/renderers/gridTexture';
 import { PointCloudRenderer } from '@/features/viewport/renderers/PointCloudRenderer';
 import {
   RobotModelRenderer,
@@ -137,7 +133,8 @@ function CameraRig({ poseRef, profileId, localMap, canFollow }: CameraRigProps) 
     const previousReset = lastReset.current.get(cameraView);
     const reset = previousReset !== undefined && previousReset !== cameraResetSeq;
     lastReset.current.set(cameraView, cameraResetSeq);
-    const saved = reset ? undefined : poseMemory.current.get(cameraSlot);
+    const memory = poseMemory.current;
+    const saved = reset ? undefined : memory.get(cameraSlot);
     const restore = saved && saved.map?.deref() === localMap ? saved : undefined;
     const position = viewMode === '2d' ? presets.orthographic2d.position : presets.perspective3d.position;
     const target = viewMode === '2d' ? presets.orthographic2d.target : presets.perspective3d.target;
@@ -156,7 +153,7 @@ function CameraRig({ poseRef, profileId, localMap, canFollow }: CameraRigProps) 
     }
     controls.update();
     return () => {
-      poseMemory.current.set(cameraSlot, {
+      memory.set(cameraSlot, {
         position: camera.position.clone(),
         target: controls.target.clone(),
         zoom: camera instanceof THREE.OrthographicCamera ? camera.zoom : zoom,
@@ -200,8 +197,11 @@ function CameraRig({ poseRef, profileId, localMap, canFollow }: CameraRigProps) 
     if (!followRobot || !canFollow || localMap || !controlsRef.current) return;
     const body = profile?.followFrames.map((frame) => source.getLiveTransform?.(fixedFrame, frame)).find(Boolean);
     if (profile && !body) return;
-    const targetX = body ? body.translation[0] : fixedFrame === 'base_link' ? 0 : poseRef.current.x;
-    const targetY = body ? body.translation[1] : fixedFrame === 'base_link' ? 0 : poseRef.current.y;
+    const demoPose = !profile && fixedFrame !== 'map'
+      ? resolveTfTransform(source.getSceneSnapshot().tfEdges, fixedFrame, 'base_link') : undefined;
+    if (demoPose && !demoPose.ok) return;
+    const targetX = body?.translation[0] ?? demoPose?.transform.x ?? poseRef.current.x;
+    const targetY = body?.translation[1] ?? demoPose?.transform.y ?? poseRef.current.y;
     const controls = controlsRef.current;
     const dx = (targetX - controls.target.x) * presets.followLerpFactor;
     const dy = (targetY - controls.target.y) * presets.followLerpFactor;
@@ -286,75 +286,48 @@ function RosSceneContent({ poseRef, sceneSnapshot, isOmnidirectional }: RosScene
   const topics = source.getTopics();
   const isPicking = activeTool === 'pick_initial' || activeTool === 'pick_goal';
 
-  // Transform world root into selected fixedFrame (e.g. fixedFrame='base_link' pins robot at origin!)
   useFrame(() => {
     const group = worldGroupRef.current;
     if (!group) return;
-    if (fixedFrame === 'base_link') {
-      const inv = invertTransform({
-        x: poseRef.current.x,
-        y: poseRef.current.y,
-        z: 0,
-        yawRad: poseRef.current.yawRad,
-      });
-      group.position.set(inv.x, inv.y, 0);
-      group.rotation.set(0, 0, inv.yawRad);
-    } else {
-      group.position.set(0, 0, 0);
-      group.rotation.set(0, 0, 0);
-    }
+    const edges = fixedFrame === 'map' ? sceneSnapshot.tfEdges : source.getSceneSnapshot().tfEdges;
+    const relative = resolveTfTransform(edges, fixedFrame, 'map');
+    group.visible = relative.ok;
+    if (!relative.ok) return;
+    const { x, y, z, yawRad } = relative.transform;
+    group.position.set(x, y, z);
+    group.rotation.set(0, 0, yawRad);
   });
 
-  const robotLayer = layers.find((l): l is RobotModelLayerConfig => l.kind === 'robot_model');
-  const tfLayer = layers.find((l): l is TfLayerConfig => l.kind === 'tf');
-  const cloudLayer = layers.find((l): l is PointCloudLayerConfig => l.kind === 'pointcloud');
-  const mapLayer = layers.find((l): l is OccupancyMapLayerConfig => l.kind === 'occupancy_map');
-  const globalCostLayer = layers.find(
-    (l): l is CostmapLayerConfig => l.kind === 'costmap' && l.variant === 'global',
-  );
-  const localCostLayer = layers.find(
-    (l): l is CostmapLayerConfig => l.kind === 'costmap' && l.variant === 'local',
-  );
-  const pathLayer = layers.find((l): l is PathLayerConfig => l.kind === 'path');
-
-  // Evaluate topic/TF validity so invalid or missing-TF topics never silently render stale data
-  const tfEdges = sceneSnapshot.tfEdges;
-  const cloudBinding = cloudLayer
-    ? evaluateLayerTopicBinding(cloudLayer, topics, tfEdges, fixedFrame)
-    : null;
-  const mapBinding = mapLayer
-    ? evaluateLayerTopicBinding(mapLayer, topics, tfEdges, fixedFrame)
-    : null;
-  const globalCostBinding = globalCostLayer
-    ? evaluateLayerTopicBinding(globalCostLayer, topics, tfEdges, fixedFrame)
-    : null;
-  const localCostBinding = localCostLayer
-    ? evaluateLayerTopicBinding(localCostLayer, topics, tfEdges, fixedFrame)
-    : null;
-  const pathBinding = pathLayer
-    ? evaluateLayerTopicBinding(pathLayer, topics, tfEdges, fixedFrame)
-    : null;
-
-  const activeCloud =
-    cloudLayer && cloudLayer.visible && cloudBinding?.ok
-      ? sceneSnapshot.pointClouds[cloudLayer.topic]
-      : undefined;
-  const activeMap =
-    mapLayer && mapLayer.visible && mapBinding?.ok
-      ? sceneSnapshot.occupancyGrids[mapLayer.topic]
-      : undefined;
-  const activeGlobalCost =
-    globalCostLayer && globalCostLayer.visible && globalCostBinding?.ok
-      ? sceneSnapshot.occupancyGrids[globalCostLayer.topic]
-      : undefined;
-  const activeLocalCost =
-    localCostLayer && localCostLayer.visible && localCostBinding?.ok
-      ? sceneSnapshot.occupancyGrids[localCostLayer.topic]
-      : undefined;
-  const activePath =
-    pathLayer && pathLayer.visible && pathBinding?.ok
-      ? sceneSnapshot.paths[pathLayer.topic]
-      : undefined;
+  const renderLayer = (layer: LayerConfig) => {
+    if (!layer.visible || !evaluateLayerTopicBinding(layer, topics, sceneSnapshot.tfEdges, fixedFrame).ok) return null;
+    switch (layer.kind) {
+      case 'robot_model':
+        return <RobotModelRenderer key={layer.id} poseRef={poseRef} visible opacity={layer.opacity}
+          isOmnidirectional={isOmnidirectional} />;
+      case 'tf':
+        return <TfRenderer key={layer.id} poseRef={poseRef} visible axisLength={layer.axisLength}
+          showLabels={layer.showLabels} />;
+      case 'pointcloud': {
+        const cloud = sceneSnapshot.pointClouds[layer.topic];
+        return cloud && <PointCloudRenderer key={layer.id} cloud={cloud} pointSize={layer.pointSize}
+          color={layer.color} opacity={layer.opacity} />;
+      }
+      case 'occupancy_map':
+      case 'costmap': {
+        const grid = sceneSnapshot.occupancyGrids[layer.topic];
+        const [kind, zOffset] = gridLayerStyle(layer);
+        return grid && <GridMapRenderer key={layer.id} grid={grid} kind={kind} zOffset={zOffset}
+          opacity={layer.opacity} />;
+      }
+      case 'path': {
+        const path = sceneSnapshot.paths[layer.topic];
+        return path && <PathRenderer key={layer.id} globalPath={path} localPath={sceneSnapshot.localPath}
+          lineWidth={layer.lineWidth} showLocalPath={layer.showLocalPath} />;
+      }
+      default:
+        return null;
+    }
+  };
 
   const toMapCoords = (worldPoint: THREE.Vector3): { x: number; y: number } => {
     const group = worldGroupRef.current;
@@ -400,10 +373,6 @@ function RosSceneContent({ poseRef, sceneSnapshot, isOmnidirectional }: RosScene
     setActiveTool('pan');
   };
 
-  // Validate TF for cloud before rendering
-  const cloudTfOk =
-    activeCloud && resolveTfTransform(tfEdges, fixedFrame, activeCloud.frameId).ok;
-
   return (
     <>
       <ambientLight intensity={0.75} />
@@ -429,66 +398,8 @@ function RosSceneContent({ poseRef, sceneSnapshot, isOmnidirectional }: RosScene
           <meshBasicMaterial transparent opacity={0} />
         </mesh>
 
-        {activeMap && (
-          <GridMapRenderer
-            grid={activeMap}
-            kind="occupancy"
-            zOffset={LAYER_Z_OFFSETS.occupancyMap}
-            opacity={mapLayer!.opacity}
-          />
-        )}
-
-        {activeGlobalCost && (
-          <GridMapRenderer
-            grid={activeGlobalCost}
-            kind="global_costmap"
-            zOffset={LAYER_Z_OFFSETS.globalCostmap}
-            opacity={globalCostLayer!.opacity}
-          />
-        )}
-
-        {activeLocalCost && (
-          <GridMapRenderer
-            grid={activeLocalCost}
-            kind="local_costmap"
-            zOffset={LAYER_Z_OFFSETS.localCostmap}
-            opacity={localCostLayer!.opacity}
-          />
-        )}
-
         <WarehouseGeometry obstacles={sceneSnapshot.obstacles} is2D={viewMode === '2d'} />
-
-        {activeCloud && cloudTfOk && cloudLayer && (
-          <PointCloudRenderer
-            cloud={activeCloud}
-            pointSize={cloudLayer.pointSize}
-            color={cloudLayer.color}
-            opacity={cloudLayer.opacity}
-          />
-        )}
-
-        {activePath && pathLayer && (
-          <PathRenderer
-            globalPath={activePath}
-            localPath={sceneSnapshot.localPath}
-            lineWidth={pathLayer.lineWidth}
-            showLocalPath={pathLayer.showLocalPath}
-          />
-        )}
-
-        <RobotModelRenderer
-          poseRef={poseRef}
-          visible={robotLayer?.visible ?? true}
-          opacity={robotLayer?.opacity ?? 1}
-          isOmnidirectional={isOmnidirectional}
-        />
-
-        <TfRenderer
-          poseRef={poseRef}
-          visible={tfLayer?.visible ?? true}
-          axisLength={tfLayer?.axisLength ?? 1.1}
-          showLabels={tfLayer?.showLabels ?? true}
-        />
+        {layers.map(renderLayer)}
 
         <PoseDraftMarker
           pose={initialPoseDraft}
@@ -520,7 +431,7 @@ export function RobotViewport() {
   const liveScene = source.mode === 'live' || presetId !== 'default';
   const profileId = preset.liveProfile ?? source.liveProfile ?? 'a2w';
   const profile = LIVE_PROFILES[profileId];
-  const connectedProfile = source.mode === 'live' && preset.liveProfile === (source.liveProfile ?? 'a2w');
+  const connectedProfile = source.mode === 'live' && matchesLivePreset(source.liveProfile, preset.liveProfile);
   const { map } = useLocalMapSnapshot();
   const localMapOpen = useUiStore((s) => s.sceneView === 'local_map');
   const localMap = localMapOpen ? map : undefined;
@@ -537,6 +448,8 @@ export function RobotViewport() {
 
   const webglAvailable = useMemo(() => detectWebGLSupport(), []);
   const demoSnapshot = useMemo(() => source.mode === 'mock' ? source.getSceneSnapshot() : null, [source]);
+  const demoFrameUnavailable = !liveScene && demoSnapshot
+    && !resolveTfTransform(demoSnapshot.tfEdges, fixedFrame, 'map').ok;
   const sceneName = localMap?.name ?? (liveScene ? preset.label : demoSnapshot?.sceneName);
 
   // High-frequency pose subscription writes directly into poseRef (zero React re-renders!)
@@ -613,7 +526,7 @@ export function RobotViewport() {
               canFollow={!liveScene || connectedProfile} />
             {liveScene ? (
               <LiveScene key={presetId} profileId={profileId} connectedProfile={connectedProfile} active={!localMap} />
-            ) : !localMap && demoSnapshot && (
+            ) : !localMap && demoSnapshot && !demoFrameUnavailable && (
               <RosSceneContent
                 poseRef={poseRef}
                 sceneSnapshot={demoSnapshot}
@@ -661,7 +574,7 @@ export function RobotViewport() {
         <span className="wb-badge" data-tone="warning">
           {localMap ? '本地文件' : liveScene
             ? connectedProfile && status === 'connected' ? profile.badge : profile.waiting
-            : '示例数据'}
+            : demoFrameUnavailable ? '固定坐标系不可用' : '示例数据'}
         </span>
       </div>
 

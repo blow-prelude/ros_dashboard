@@ -988,6 +988,23 @@
   background: var(--color-selected);
 }
 
+.wb-topic-selected {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.wb-topic-notice {
+  padding: 6px 12px;
+  color: var(--color-secondary);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
 .wb-topic-json {
   overflow: auto;
   padding: 8px 12px;

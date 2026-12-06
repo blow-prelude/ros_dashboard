@@ -41,7 +41,8 @@ export function getCloudTransforms(
   if (fromBody && stampNs === undefined) return undefined;
   const referenceFrame = fromBody ? frames.worldFrame : sourceFrame;
   const reference = fromBody ? resolve(referenceFrame, sourceFrame, stampNs) : identity;
-  const fixed = fixedFrame === referenceFrame ? identity : resolve(fixedFrame, referenceFrame);
+  const stamp = referenceFrame === frames.worldFrame || referenceFrame === 'map' ? undefined : stampNs || undefined;
+  const fixed = fixedFrame === referenceFrame ? identity : resolve(fixedFrame, referenceFrame, stamp);
   if (!reference || !fixed) return undefined;
 
   const map = fixedFrame === 'map' ? fixed : referenceFrame === 'map' ? identity : resolve('map', referenceFrame);

@@ -47,7 +47,7 @@ ros2 run foxglove_bridge foxglove_bridge --ros-args \
   --params-file deploy/go2-sim/foxglove-readonly.yaml
 ```
 
-Bridge 默认监听 `127.0.0.1:8766`。配置只允许订阅 FAST-LIO2 点云、轨迹、里程计、TF 和仿真时钟。网页连接使用控制台同源的 `/api/go2-sim/ws`。
+Bridge 默认监听 `127.0.0.1:8766`。该配置公布仿真 ROS 域的话题并保持只读。网页内置连接使用控制台同源的 `/api/go2-sim/ws`。若现场调整 `topic_whitelist`，网页能发现的话题随网关配置变化。
 
 ### 在终端 C 启动控制台
 
@@ -57,7 +57,7 @@ npm ci
 npm run dev -- --host 127.0.0.1
 ```
 
-打开 Vite 打印的本机地址，通常为 [http://127.0.0.1:5173/](http://127.0.0.1:5173/)。Vite 在同一站点将 WebSocket 转发至 Bridge。连接管理中的 ROS Domain 文本框是地址草稿，实际域由启动 Bridge 的终端设置。
+打开 Vite 打印的本机地址，通常为 [http://127.0.0.1:5173/](http://127.0.0.1:5173/)。Vite 在同一站点将 WebSocket 转发至 Bridge。手动网关可以直接连接自定义地址和端口，见[手动网关连接](#8-手动网关连接)。
 
 ## 3. 在浏览器查看实时建图
 
@@ -66,13 +66,16 @@ npm run dev -- --host 127.0.0.1
 3. 使用仿真项目的控制入口移动虚拟机器人。控制台会显示沿运动路径逐步累积的点云和 LIO 移动轨迹。可以开启「跟随机器人」、切换 2D/3D，或使用「复位」回到初始视角。
 4. 点击点云行展开属性。「建图预览」可选实时单帧或最近 60、180、600 秒。默认 60 秒，点云按 8 cm 体素累积，最多显示 100,000 个体素。切换「话题来源」到 `/fastlio2/body_cloud` 可看机体系单帧。
 5. 点击「关键 TF 坐标系」行查看各帧状态。LIO 显示 `lidar → body`。PGO 增加 `map → lidar` 后，可把固定系设为 `map` 观察对齐。纯 LIO 会话选择 `lidar`。
-6. 打开底部「话题与数据检查器」，按话题名搜索。若 Bridge 已连接但某个图层仍在等待数据，先检查仿真和 FAST-LIO2 是否已进入建图状态。
+   固定坐标系列表会加入网关已发现的帧。要查看独立的机身 TF 树，可选 `base`（Go2w）、`base_link`（Go2）或它们所在树中的其他帧。TF 图层的「显示范围」默认为「自动」。选中预设外的固定系时，它会显示当前树。选「当前 TF 树」可在任意固定系下显示当前树，或选「仅预设帧」恢复关键帧视图。
+6. PGO 检测到回环后，「PGO 回环」图层会显示回环位置和连线。下方检查器也可查看 `/pgo/loop_markers`。启动 PGO 后尚无回环时，图层等待消息。
+7. 打开底部「话题与数据检查器」，按话题名或消息类型搜索网关已公布的话题。选中话题后开始读取消息。若 Bridge 已连接但某个图层仍在等待数据，检查仿真和 FAST-LIO2 是否已进入建图状态。
 
 | 常用话题 | 用途 |
 | --- | --- |
 | `/fastlio2/world_cloud` | 默认去畸变点云，`lidar` 系，支持累积。 |
 | `/fastlio2/body_cloud` | `body` 系点云，可切换为单帧显示。 |
 | `/fastlio2/lio_path` | FAST-LIO2 三维移动轨迹，保留实际高程。 |
+| `/pgo/loop_markers` | PGO 回环节点和配对连线，`visualization_msgs/msg/MarkerArray`。 |
 | `/tf`、`/tf_static` | 动态和静态变换，视图默认显示 `lidar`、`body`、`map`。 |
 | `/clock` | Gazebo 仿真时钟，用于处理仿真时间回跳。 |
 | `/fastlio2/lio_odom` | FAST-LIO2 里程计，可在话题检查器中查看。 |
@@ -154,3 +157,40 @@ import ../go2-sim/routes.caddy https://{$A2W_SITE}
 Go2 / Go2w 的图层、固定系、视角、话题、点云累积及跟随帧集中在 [go2SimConfig.ts](../src/config/go2SimConfig.ts)。已有浏览器会按预设恢复用户偏好。验证修改后的默认值时，可使用新的浏览器资料目录。
 
 运行 `npm run check` 检查 ESLint、TypeScript、Vitest 与生产构建。接入思路及实施验收条件见 [设计文档](devel/2026-12-05-go2-sim-mapping-design.md)。
+
+## 8. 手动网关连接
+
+在「连接管理」的「手动添加 Foxglove 网关」区域填入名称、主机、监听端口、ROS Domain、协议及 WebSocket 路径。点击「保存并连接」开始读取数据，或点击「保存网关」供之后选择。浏览器保存这些网关配置，连接由用户发起。
+
+| 字段 | 本机直连示例 | 说明 |
+| --- | --- | --- |
+| 名称 | Go2 仿真 117 | 控制台用于区分多台机器人和多个仿真会话。 |
+| 主机 | `127.0.0.1` | 使用 Bridge 或反代的主机地址。 |
+| 监听端口 | `8766` | 直连填 Bridge 端口。走反代时填浏览器访问的网关端口。 |
+| ROS Domain | `117` | 与 Bridge 所在终端的 `ROS_DOMAIN_ID` 一致。 |
+| 协议 | `ws` | 本机 HTTP 开发使用 WS。HTTPS 控制台使用 WSS。 |
+| 路径 | `/` | Bridge 直连用根路径。反代场景填网关配置的路径，如 `/api/go2-sim/ws`。 |
+
+例如在开启 ROS Domain 117 的本机仿真环境中，可在控制台根目录执行以下命令，为当前 Bridge 指定监听端口 `8877`。然后在网页手动记录中也填 `8877`。
+
+```bash
+source /opt/ros/humble/setup.bash
+source /home/ww/program/projects/go2_sim_ws/install/local_setup.bash
+export ROS_DOMAIN_ID=117 ROS_LOCALHOST_ONLY=1 RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+ros2 run foxglove_bridge foxglove_bridge --ros-args \
+  --params-file deploy/go2-sim/foxglove-readonly.yaml -p port:=8877
+```
+
+切换实际 DDS 域时，仿真或机器人节点、Bridge 与手动记录应使用同一个 Domain。网页读取已部署的 Bridge。握手要求网关关闭客户端发布、服务调用和参数写入等能力。
+
+## 9. 自定义显示和话题监控
+
+1. 在「显示图层」选择一个预设作为起点。纯手动 ROS 2 网关可以从「自定义 ROS 2」开始。
+2. 用「添加图层」选择 TF、点云或激光扫描、栅格、轨迹或 Marker 等类型。在属性里选择实际公布的兼容话题，或预先输入稍后上线的话题名。各图层可分别设置名称、显隐和显示参数。
+3. 使用「保存配置」下载当前显示配置。使用「加载配置」从本机选取之前保存的 `.ros2-display.json`，应用到当前显示预设。配置文件包含视角、固定系和图层设置。
+4. 若要在其他机器人上使用同一配置，先连接其网关，再加载 JSON。核对话题名称和固定坐标系。比如 PGO 的回环话题位于 `map` 系，若换了固定系，需有对应的 TF。
+5. 展开底部话题检查器，搜索并选中网关实际公布的任意频道。支持的消息结构以 JSON 查看，大数组自动摘要。无法结构化解码的 CDR 消息仍显示类型和字节数。
+
+A2W 的 PGO 建图也可添加「可视化标记」图层并绑定 `/pgo/loop_markers`。采用旧版 A2W Bridge 配置时，更新其话题白名单后重启 Bridge。
+
+显示配置与地图文件有各自入口。「保存配置」导出图层 JSON，「加载地图」打开 `.pcd` 或 `.pickle`。

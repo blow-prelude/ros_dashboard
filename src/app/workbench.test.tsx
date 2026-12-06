@@ -56,7 +56,7 @@ describe('Workbench Phase 1 integration', () => {
     source.dispose();
   });
 
-  it('validates IP & Domain in ConnectionModal, exposes mDNS/foxglove_bridge alternatives, and blocks agentless devices', async () => {
+  it('validates and remembers a manual Foxglove gateway while retaining demo discovery', async () => {
     const user = userEvent.setup();
     const source = new MockRobotDataSource('rover-01');
     render(<App dataSource={source} />);
@@ -65,27 +65,32 @@ describe('Workbench Phase 1 integration', () => {
 
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getByRole('tab', { name: /mDNS 广播发现/ })).toBeInTheDocument();
-    expect(within(dialog).getByLabelText(/ROS 数据桥/)).toBeInTheDocument();
 
     // Agentless DepthCam-01 cannot be selected
     const depthCamBtn = within(dialog).getByRole('button', { name: /DepthCam-01/ });
     expect(depthCamBtn).toBeDisabled();
 
-    // Invalid IP disables saving draft
-    const ipInput = within(dialog).getByLabelText('机器人 / 网关 IP');
-    await user.clear(ipInput);
-    await user.type(ipInput, '999.1.1.1');
-    expect(within(dialog).getByText(/0–255/)).toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: /保存地址草稿/ })).toBeDisabled();
+    await user.type(within(dialog).getByLabelText('网关名称'), '仓储机器人');
+    const hostInput = within(dialog).getByLabelText('网关主机');
+    await user.type(hostInput, '999.1.1.1');
+    const save = within(dialog).getByRole('button', { name: '保存网关' });
+    expect(within(dialog).getByText(/有效的主机名/)).toBeInTheDocument();
+    expect(save).toBeDisabled();
 
-    // Valid IP + Domain > 101 shows Linux recommendation warning but remains valid
-    await user.clear(ipInput);
-    await user.type(ipInput, '192.0.2.55');
+    await user.clear(hostInput);
+    await user.type(hostInput, 'warehouse.local');
     const domainInput = within(dialog).getByLabelText(/ROS Domain/);
     await user.clear(domainInput);
-    await user.type(domainInput, '150');
-    expect(within(dialog).getByText(/0–101/)).toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: /保存地址草稿/ })).toBeEnabled();
+    expect(save).toBeDisabled();
+    await user.type(domainInput, '117');
+    expect(save).toBeEnabled();
+    await user.click(save);
+    expect(within(dialog).getByLabelText('已保存的网关')).toHaveDisplayValue('仓储机器人');
+    await user.click(within(dialog).getByRole('button', { name: '关闭弹窗' }));
+    await user.click(screen.getByRole('button', { name: /连接管理/ }));
+    await user.selectOptions(screen.getByLabelText('已保存的网关'), screen.getByRole('option', { name: '仓储机器人' }));
+    expect(screen.getByLabelText('网关主机')).toHaveValue('warehouse.local');
+    expect(screen.getByLabelText(/ROS Domain/)).toHaveValue(117);
 
     source.dispose();
   });
@@ -156,7 +161,7 @@ describe('Workbench Phase 1 integration', () => {
     const presets = screen.getByLabelText('配置预设');
     await user.selectOptions(presets, 'go2_sim_mapping');
     expect(screen.getByLabelText('固定坐标系')).toHaveValue('lidar');
-    expect(subscribeLayers).toHaveBeenLastCalledWith(['/fastlio2/world_cloud', '/fastlio2/lio_path']);
+    expect(subscribeLayers).toHaveBeenLastCalledWith(['/fastlio2/world_cloud', '/fastlio2/lio_path', '/pgo/loop_markers']);
     expect(screen.getByText('等待仿真数据')).toBeInTheDocument();
     await user.selectOptions(screen.getByLabelText('固定坐标系'), 'map');
     await user.selectOptions(presets, 'a2w_mapping');

@@ -1,3 +1,4 @@
+import { LAYER_MESSAGE_TYPES } from '@/config/displayConfig';
 import { SCENE_THEME } from '@/config/themeConfig';
 import type {
   FixedFrameId,
@@ -9,52 +10,16 @@ import type {
 } from '@/data/contracts';
 import { resolveTfTransform } from '@/features/viewport/rosMath';
 
-export interface LayerSpecMeta {
-  expectedMessageType: string | null;
-  candidateTopics: readonly string[];
-}
-
-/**
- * Declarative topic compatibility registry per layer kind.
- * Adding a new topic or layer requires updating config rather than branching inside UI components.
- */
-export const LAYER_TOPIC_SPECS: Readonly<Record<LayerKind, LayerSpecMeta>> = {
-  robot_model: {
-    expectedMessageType: null,
-    candidateTopics: [],
-  },
-  tf: {
-    expectedMessageType: 'tf2_msgs/msg/TFMessage',
-    candidateTopics: ['/tf'],
-  },
-  pointcloud: {
-    expectedMessageType: 'sensor_msgs/msg/PointCloud2',
-    candidateTopics: ['/points', '/points_sparse', '/points_unlinked', '/odom'],
-  },
-  occupancy_map: {
-    expectedMessageType: 'nav_msgs/msg/OccupancyGrid',
-    candidateTopics: ['/map', '/map_missing', '/plan'],
-  },
-  costmap: {
-    expectedMessageType: 'nav_msgs/msg/OccupancyGrid',
-    candidateTopics: ['/global_costmap', '/local_costmap', '/map_missing'],
-  },
-  path: {
-    expectedMessageType: 'nav_msgs/msg/Path',
-    candidateTopics: ['/plan', '/plan_alt', '/points'],
-  },
-  image_projection: {
-    expectedMessageType: 'sensor_msgs/msg/CompressedImage',
-    candidateTopics: ['/camera/front/compressed', '/camera/rear/compressed'],
-  },
+export const DEMO_LAYER_TOPICS: Readonly<Record<LayerKind, readonly string[]>> = {
+  robot_model: [],
+  tf: ['/tf'],
+  pointcloud: ['/points', '/points_sparse', '/points_unlinked', '/odom'],
+  occupancy_map: ['/map', '/map_missing', '/plan'],
+  costmap: ['/global_costmap', '/local_costmap', '/map_missing'],
+  path: ['/plan', '/plan_alt', '/points'],
+  markers: [],
+  image_projection: ['/camera/front/compressed', '/camera/rear/compressed'],
 };
-
-export const LAYER_PROPERTY_BOUNDS = {
-  pointSize: { min: 1.0, max: 6.0, step: 0.5 },
-  opacity: { min: 0.1, max: 1.0, step: 0.05 },
-  lineWidth: { min: 1, max: 6, step: 0.5 },
-  axisLength: { min: 0.3, max: 2.0, step: 0.1 },
-} as const;
 
 export const POINT_CLOUD_COLOR_PRESETS: readonly { label: string; value: string }[] = [
   { label: '工业蓝', value: SCENE_THEME.pointCloudDefault },
@@ -68,6 +33,19 @@ export interface LayerBindingStatus {
   ok: boolean;
   health: TopicHealth;
   message: string;
+}
+
+function shortType(messageType: string): string {
+  return messageType.split('/').at(-1) ?? messageType;
+}
+
+export function acceptsLayerTopic(kind: LayerKind, messageType: string): boolean {
+  const normalized = messageType.replace('/msg/', '/');
+  return LAYER_MESSAGE_TYPES[kind].some((expected) => expected.replace('/msg/', '/') === normalized);
+}
+
+export function describeTopicMismatch(kind: LayerKind, messageType: string): string {
+  return `类型不匹配：期望 ${LAYER_MESSAGE_TYPES[kind].map(shortType).join(' / ')}，实际 ${shortType(messageType)}`;
 }
 
 export function evaluateLayerTopicBinding(
@@ -88,16 +66,16 @@ export function evaluateLayerTopicBinding(
     }
   }
 
-  const expectedType = LAYER_TOPIC_SPECS[layer.kind].expectedMessageType;
+  if (!layer.topic) return { ok: false, health: 'no_data', message: '请选择话题' };
   const meta = topics.find((t) => t.name === layer.topic);
   if (!meta || meta.status === 'no_data') {
     return { ok: false, health: 'no_data', message: `无数据：${layer.topic}` };
   }
-  if (expectedType && meta.messageType !== expectedType) {
+  if (!acceptsLayerTopic(layer.kind, meta.messageType)) {
     return {
       ok: false,
       health: 'type_mismatch',
-      message: `类型不匹配：期望 ${expectedType.split('/').pop()}，实际 ${meta.messageType.split('/').pop()}`,
+      message: describeTopicMismatch(layer.kind, meta.messageType),
     };
   }
   if (meta.frameId) {

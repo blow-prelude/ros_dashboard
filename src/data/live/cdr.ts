@@ -14,6 +14,8 @@ export class CdrReader {
     this.littleEndian = payload[1] === 1;
   }
 
+  get remaining() { return this.payload.length - this.offset; }
+
   private take(length: number, alignment = 1): number {
     const padding = (alignment - (this.offset - 4) % alignment) % alignment;
     const start = this.offset + padding;
@@ -23,14 +25,18 @@ export class CdrReader {
   }
 
   u8() { return this.view.getUint8(this.take(1)); }
+  i8() { return this.view.getInt8(this.take(1)); }
   bool() {
     const value = this.u8();
     if (value > 1) throw new Error('ROS 2 布尔字段无效');
     return value === 1;
   }
+  i16() { return this.view.getInt16(this.take(2, 2), this.littleEndian); }
+  u16() { return this.view.getUint16(this.take(2, 2), this.littleEndian); }
   u32() { return this.view.getUint32(this.take(4, 4), this.littleEndian); }
   i32() { return this.view.getInt32(this.take(4, 4), this.littleEndian); }
   u64() { return this.view.getBigUint64(this.take(8, 8), this.littleEndian); }
+  i64() { return this.view.getBigInt64(this.take(8, 8), this.littleEndian); }
   f32() { return this.view.getFloat32(this.take(4, 4), this.littleEndian); }
   f64() { return this.view.getFloat64(this.take(8, 8), this.littleEndian); }
   skip(length: number, alignment = 1) { this.take(length, alignment); }
@@ -49,8 +55,8 @@ export class CdrReader {
     return this.payload.subarray(start, start + length);
   }
 
-  string() {
-    const length = this.count(16_384, 1);
+  string(maxBytes = 16_384) {
+    const length = this.count(maxBytes, 1, 'ROS 2 字符串长度超过上限');
     if (length === 0) throw new Error('ROS 2 字符串缺少终止符');
     const chars = this.bytes(length);
     if (chars[length - 1] !== 0) throw new Error('ROS 2 字符串缺少终止符');
@@ -64,8 +70,8 @@ export class CdrReader {
     return { sec, nanosec };
   }
 
-  header() {
+  header(maxFrameBytes?: number) {
     const stamp = this.stamp();
-    return { stamp, frame_id: this.string() };
+    return { stamp, frame_id: this.string(maxFrameBytes) };
   }
 }

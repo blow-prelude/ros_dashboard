@@ -70,6 +70,13 @@ describe('A2W ROS 2 CDR', () => {
     }]);
   });
 
+  it('rejects oversized TF frame IDs at the CDR boundary', () => {
+    const msg = new Fixture();
+    msg.u32(1); msg.header('camera_init'); msg.string('b'.repeat(257));
+    msg.vec(3, 4, 5); msg.identity();
+    expect(() => decodeTf(msg.done(), false)).toThrow();
+  });
+
   it('uses the marker pose and preserves 3D LINE_STRIP vertex colors', () => {
     const msg = new Fixture();
     msg.header('camera_init'); msg.string(''); msg.u32(1000); msg.u32(4); msg.u32(0);

@@ -3,7 +3,7 @@ import { useEffect } from 'react';
 import { ChevronLeft, Map as MapIcon, MapPin, Play } from 'lucide-react';
 import { useUiStore } from '@/app/uiStore';
 import { PHASE_NOTICES } from '@/config/workbenchConfig';
-import { LIVE_PROFILES, WORKBENCH_PRESETS } from '@/config/presetRegistry';
+import { LIVE_PROFILES, matchesLivePreset, WORKBENCH_PRESETS } from '@/config/presetRegistry';
 import { LOCAL_MAP_FRAME } from '@/config/mapImportConfig';
 import { TopStatusBar } from '@/features/connection/TopStatusBar';
 import { ConnectionModal } from '@/features/connection/ConnectionModal';
@@ -22,8 +22,10 @@ export function AppShell() {
   const presetProfile = useUiStore((s) => WORKBENCH_PRESETS[s.presetId].liveProfile);
 
   useEffect(() => {
-    const matches = source.mode === 'mock' || presetProfile === (source.liveProfile ?? 'a2w');
-    const topics = matches ? layers.flatMap((layer) => layer.visible && 'topic' in layer ? [layer.topic] : []) : [];
+    const matches = source.mode === 'mock' || matchesLivePreset(source.liveProfile, presetProfile);
+    const topics = matches
+      ? [...new Set(layers.flatMap((layer) => layer.visible && 'topic' in layer && layer.topic ? [layer.topic] : []))]
+      : [];
     source.setLayerTopics?.(topics);
   }, [source, layers, presetProfile]);
   const layoutTier = useUiStore((s) => s.layoutTier);

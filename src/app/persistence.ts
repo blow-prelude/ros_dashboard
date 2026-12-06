@@ -1,11 +1,14 @@
 import { NETWORK_VALIDATION, PERSISTENCE_CONFIG } from '@/config/workbenchConfig';
 import type {
-  FixedFrameId,
   LayerConfig,
   ManualConnectionDraft,
   TeleopActionId,
   TeleopSettings,
 } from '@/data/contracts';
+import {
+  decodeDisplayConfiguration, isColor, isLayerTopic, isNumberInRange, type DisplayConfiguration,
+} from '@/app/displayConfiguration';
+import { LAYER_PROPERTY_BOUNDS } from '@/config/displayConfig';
 import { isPresetId, LIVE_PROFILES, PRESET_IDS, WORKBENCH_PRESETS, type PresetId } from '@/config/presetRegistry';
 import {
   clampTeleopLimits,
@@ -19,10 +22,7 @@ import {
  * Only safe UI preferences are persisted.
  * Teleop enabled state, non-zero velocities, active tasks, and live connection states are NEVER persisted.
  */
-export interface PresetPreferences {
-  fixedFrame: FixedFrameId;
-  layers: LayerConfig[];
-}
+export type PresetPreferences = DisplayConfiguration;
 
 export interface PersistedWorkbenchPrefs extends PresetPreferences {
   version: number;
@@ -67,7 +67,7 @@ function sanitizeTeleopSettings(raw: unknown): TeleopSettings {
   return { keyMap: safeKeyMap, limits };
 }
 
-function sanitizeLayers(presetId: PresetId, raw: unknown): LayerConfig[] {
+function migrateLayers(presetId: PresetId, raw: unknown): LayerConfig[] {
   const preset = WORKBENCH_PRESETS[presetId];
   const defaults = preset.createLayers();
   const profile = preset.liveProfile && LIVE_PROFILES[preset.liveProfile];
@@ -85,17 +85,21 @@ function sanitizeLayers(presetId: PresetId, raw: unknown): LayerConfig[] {
     if (!saved || saved.kind !== def.kind) return def;
 
     const visible = typeof saved.visible === 'boolean' ? saved.visible : def.visible;
-    const topic = (fallback: string) => typeof saved.topic === 'string'
+    const topic = (fallback: string) => isLayerTopic(saved.topic)
       && (!profile || (profile.topicChoices[def.id] ?? [fallback]).includes(saved.topic))
       ? saved.topic : fallback;
     switch (def.kind) {
       case 'robot_model':
-        return { ...def, visible: presetId === 'default' && visible, opacity: typeof saved.opacity === 'number' ? saved.opacity : def.opacity };
+        return {
+          ...def,
+          visible: presetId === 'default' && visible,
+          opacity: isNumberInRange(saved.opacity, LAYER_PROPERTY_BOUNDS.opacity) ? saved.opacity : def.opacity,
+        };
       case 'tf':
         return {
           ...def,
           visible,
-          axisLength: typeof saved.axisLength === 'number' ? saved.axisLength : def.axisLength,
+          axisLength: isNumberInRange(saved.axisLength, LAYER_PROPERTY_BOUNDS.axisLength) ? saved.axisLength : def.axisLength,
           showLabels: typeof saved.showLabels === 'boolean' ? saved.showLabels : def.showLabels,
         };
       case 'pointcloud':
@@ -110,30 +114,25 @@ function sanitizeLayers(presetId: PresetId, raw: unknown): LayerConfig[] {
           decaySec: def.decaySec !== undefined
             ? profile?.decayOptions.find((option) => option === saved.decaySec) ?? def.decaySec
             : undefined,
-          pointSize: typeof saved.pointSize === 'number' ? saved.pointSize : def.pointSize,
-          color: typeof saved.color === 'string' ? saved.color : def.color,
-          opacity: typeof saved.opacity === 'number' ? saved.opacity : def.opacity,
+          pointSize: isNumberInRange(saved.pointSize, LAYER_PROPERTY_BOUNDS.pointSize) ? saved.pointSize : def.pointSize,
+          color: isColor(saved.color) ? saved.color : def.color,
+          opacity: isNumberInRange(saved.opacity, LAYER_PROPERTY_BOUNDS.opacity) ? saved.opacity : def.opacity,
         };
       case 'occupancy_map':
-        return {
-          ...def,
-          visible,
-          topic: topic(def.topic),
-          opacity: typeof saved.opacity === 'number' ? saved.opacity : def.opacity,
-        };
+      case 'markers':
       case 'costmap':
         return {
           ...def,
           visible,
           topic: topic(def.topic),
-          opacity: typeof saved.opacity === 'number' ? saved.opacity : def.opacity,
+          opacity: isNumberInRange(saved.opacity, LAYER_PROPERTY_BOUNDS.opacity) ? saved.opacity : def.opacity,
         };
       case 'path':
         return {
           ...def,
           visible,
           topic: topic(def.topic),
-          lineWidth: typeof saved.lineWidth === 'number' ? saved.lineWidth : def.lineWidth,
+          lineWidth: isNumberInRange(saved.lineWidth, LAYER_PROPERTY_BOUNDS.lineWidth) ? saved.lineWidth : def.lineWidth,
           showLocalPath: typeof saved.showLocalPath === 'boolean' ? saved.showLocalPath : def.showLocalPath,
         };
       case 'image_projection':
@@ -162,18 +161,22 @@ function sanitizeManualDraft(raw: unknown): ManualConnectionDraft {
   };
 }
 
-function sanitizePreset(presetId: PresetId, raw: unknown): PresetPreferences {
+function sanitizePreset(presetId: PresetId, raw: unknown, version: unknown): PresetPreferences {
   const preset = WORKBENCH_PRESETS[presetId];
+  const viewMode = 'viewMode' in preset ? preset.viewMode : undefined;
+  if (version === PERSISTENCE_CONFIG.schemaVersion) {
+    return decodeDisplayConfiguration(raw) ?? { fixedFrame: preset.fixedFrame, layers: preset.createLayers(), viewMode };
+  }
   const saved = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
   const fixedFrame = preset.fixedFrames.find((option) => option.id === saved.fixedFrame)?.id ?? preset.fixedFrame;
-  return { fixedFrame, layers: sanitizeLayers(presetId, saved.layers) };
+  return { fixedFrame, layers: migrateLayers(presetId, saved.layers), viewMode };
 }
 
 function preferencesByPreset(raw?: Record<string, unknown>): Record<PresetId, PresetPreferences> {
   const slots = raw?.layersByPreset;
   const saved = slots && typeof slots === 'object' ? slots as Record<string, unknown> : {};
   return Object.fromEntries(PRESET_IDS.map((id) => [
-    id, sanitizePreset(id, saved[id] ?? (id === 'default' ? raw : undefined)),
+    id, sanitizePreset(id, saved[id] ?? (id === 'default' ? raw : undefined), raw?.version),
   ])) as Record<PresetId, PresetPreferences>;
 }
 
@@ -200,12 +203,12 @@ export function loadPersistedPrefs(): PersistedWorkbenchPrefs {
 }
 
 export function savePersistedPrefs(prefs: PersistedWorkbenchPrefs): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
+  if (typeof window === 'undefined') return;
   try {
     const { version, presetId, layersByPreset, manualDraft, teleopSettings } = prefs;
     window.localStorage.setItem(PERSISTENCE_CONFIG.storageKey, JSON.stringify({
       version, presetId, layersByPreset: { ...layersByPreset, [presetId]: {
-        fixedFrame: prefs.fixedFrame, layers: prefs.layers,
+        fixedFrame: prefs.fixedFrame, layers: prefs.layers, viewMode: prefs.viewMode,
       } }, manualDraft, teleopSettings,
     }));
   } catch {

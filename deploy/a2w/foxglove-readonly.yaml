@@ -21,6 +21,7 @@
       - "^/fast_lio/odometry_sensor$"
       - "^/fast_lio/odometry_base$"
       - "^/path$"
+      - "^/pgo/loop_markers$"
       - "^/pct_path$"
       - "^/pct_path_raw$"
       - "^/local_planner/optimal_path$"

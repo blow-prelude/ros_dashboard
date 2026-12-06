@@ -4,6 +4,7 @@ import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import { SCENE_THEME } from '@/config/themeConfig';
 import type { RobotDataSource, SceneSnapshot, TfLayerConfig } from '@/data/contracts';
+import { getTfDisplayFrames, useDataSource, useSourceTopics } from '@/data/useDataSource';
 
 type TransformLookup = NonNullable<RobotDataSource['getLiveTransform']>;
 
@@ -20,7 +21,7 @@ interface FrameAxesProps {
 function FrameAxes({ name, fixedFrame, axisLength, showLabel, order, labelOffsets, resolve }: FrameAxesProps) {
   const group = useRef<THREE.Group>(null);
   const label = useRef<HTMLSpanElement>(null);
-  const [labelX, labelY] = labelOffsets[order % labelOffsets.length];
+  const [labelX, labelY] = labelOffsets[order % labelOffsets.length] ?? [8, 4];
   const axes = useMemo(() => {
     const helper = new THREE.AxesHelper(axisLength);
     return helper.setColors(SCENE_THEME.axisX, SCENE_THEME.axisY, SCENE_THEME.axisZ);
@@ -60,12 +61,17 @@ interface LiveTfProps {
   fixedFrame: string;
   scene: RefObject<SceneSnapshot>;
   resolve: TransformLookup;
-  keyFrames: readonly string[];
   labelOffsets: readonly (readonly number[])[];
 }
 
-export function LiveTf({ layer, fixedFrame, scene, resolve, keyFrames, labelOffsets }: LiveTfProps) {
-  const frames = layer.frameWhitelist ?? keyFrames;
+export function LiveTf({ layer, fixedFrame, scene, resolve, labelOffsets }: LiveTfProps) {
+  const source = useDataSource();
+  const topics = useSourceTopics();
+  const frames = useMemo(() => {
+    const hasTf = topics.some(({ name, status }) => (name === '/tf' || name === '/tf_static') && status === 'active');
+    return getTfDisplayFrames(layer, fixedFrame, hasTf ? source.getSceneSnapshot().tfEdges : []);
+  }, [source, topics, layer, fixedFrame]);
+  const frameSet = useMemo(() => new Set(frames), [frames]);
   const geometry = useMemo(() => {
     const buffer = new THREE.BufferGeometry();
     buffer.setAttribute('position', new THREE.BufferAttribute(new Float32Array(frames.length * 6), 3)
@@ -81,7 +87,7 @@ export function LiveTf({ layer, fixedFrame, scene, resolve, keyFrames, labelOffs
     let vertices = 0;
     for (const edge of scene.current?.tfEdges ?? []) {
       if (vertices + 2 > attribute.count) break;
-      if (!frames.includes(edge.parentFrame) || !frames.includes(edge.childFrame)) continue;
+      if (!frameSet.has(edge.parentFrame) || !frameSet.has(edge.childFrame)) continue;
       const parent = resolve(fixedFrame, edge.parentFrame);
       const child = resolve(fixedFrame, edge.childFrame);
       if (!parent || !child) continue;

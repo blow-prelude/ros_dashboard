@@ -60,3 +60,19 @@ it('rejects a bridge advertising write capabilities', () => {
   expect(opened).not.toHaveBeenCalled();
   client.dispose();
 });
+
+it('accepts only fully qualified ROS topic names in the catalog', () => {
+  const socket = new TestSocket();
+  const catalog = vi.fn();
+  const client = new FoxgloveClient('ws://localhost/api/a2w/ws',
+    { opened: vi.fn(), message: vi.fn(), catalog, closed: vi.fn() }, () => socket);
+  try {
+    socket.message(JSON.stringify({ op: 'serverInfo', capabilities: [] }));
+    const names = ['/sensor/front_scan2', '/navigate_to_pose/_action/status', '/bad topic', '/bad//topic', '/bad/2topic', '/bad/'];
+    socket.message(JSON.stringify({ op: 'advertise', channels: names.map((topic, id) =>
+      ({ id, topic, encoding: 'cdr', schemaName: 'std_msgs/msg/String' })) }));
+    expect(catalog.mock.lastCall?.[0].map(({ topic }: { topic: string }) => topic)).toEqual(names.slice(0, 2));
+  } finally {
+    client.dispose();
+  }
+});

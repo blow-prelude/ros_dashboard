@@ -163,6 +163,7 @@ class RosFrame {
 
   u8(value: number) { this.cdr.setUint8(this.take(1), value); }
   u32(value: number) { this.cdr.setUint32(this.take(4), value, true); }
+  u64(value: bigint) { this.cdr.setBigUint64(this.take(8), value, true); }
   f32(value: number) { this.cdr.setFloat32(this.take(4), value, true); }
   f64(value: number) { this.cdr.setFloat64(this.take(8), value, true); }
   string(value: string) {
@@ -209,6 +210,13 @@ function simulationReplay() {
       message.stamp(seconds);
       socket.server(message.done());
     },
+    grid(channelId: number, seconds: number) {
+      const message = frame(channelId);
+      message.header('map', seconds); message.stamp(seconds); message.f32(0.5);
+      message.u32(2); message.u32(1); message.pose(1, 2, 0);
+      message.u32(2); message.u8(0); message.u8(100);
+      socket.server(message.done());
+    },
     tf(parent: string, child: string, seconds: number, x: number, isStatic = false) {
       const message = frame(isStatic ? 3 : 2);
       message.u32(1); message.header(parent, seconds); message.string(child); message.pose(x, 0, 0);
@@ -240,10 +248,10 @@ function simulationReplay() {
   };
 }
 
-it('uses the Go2 gateway identity and only subscribes to its configured CDR channels', () => {
+it('discovers new Go2 ROS channels and prefers the configured type for duplicate topic names', () => {
   const { source, socket, factory, fetcher } = simulationReplay();
   try {
-    source.setLayerTopics([simWorldCloud, simPath, '/pct_path', 'asset://pcd']);
+    source.setLayerTopics([simWorldCloud, simPath, 'asset://pcd']);
     expect(source.connect('unitree-a2w')).toBe(false);
     expect(source.connect('go2-sim')).toBe(true);
     expect(factory).toHaveBeenCalledWith(expect.stringMatching(/\/api\/go2-sim\/ws$/), expect.any(Array));
@@ -256,9 +264,246 @@ it('uses the Go2 gateway identity and only subscribes to its configured CDR chan
     expect(source.getConnectionMessage()).toContain('仿真');
     expect(socket.subscriptions().map(({ channelId }) => channelId)).toEqual([1, 2, 3, 4, 5]);
     expect(source.getTopics().find(({ name }) => name === simWorldCloud)).toMatchObject({ note: '等待仿真数据' });
-    expect(source.getTopics().some(({ name }) => name === '/pct_path')).toBe(false);
+    expect(source.getTopics().find(({ name }) => name === '/pct_path')).toMatchObject({ messageType: 'nav_msgs/msg/Path' });
+    const remove = source.subscribeTopicMessage('/pct_path', () => {});
+    expect(socket.subscriptions().at(-1)?.channelId).toBe(10);
+    remove();
+    expect(socket.sent.at(-1)?.op).toBe('unsubscribe');
     source.reloadMap();
     expect(fetcher).not.toHaveBeenCalled();
+  } finally {
+    source.dispose();
+  }
+});
+
+it('allows inspecting a mismatched preset topic while keeping the scene layer empty', () => {
+  const { source, socket } = simulationReplay();
+  try {
+    source.setLayerTopics([simWorldCloud]);
+    source.connect('go2-sim');
+    socket.announce([{
+      id: 12, topic: simWorldCloud, schemaName: 'std_msgs/msg/String', encoding: 'cdr',
+      schemaEncoding: 'ros2msg', schema: 'string data',
+    }]);
+    expect(source.getTopics().find(({ name }) => name === simWorldCloud)).toMatchObject({
+      status: 'type_mismatch', advertised: true,
+    });
+    expect(socket.subscriptions()).toEqual([]);
+    source.subscribeTopicMessage(simWorldCloud, () => {});
+    const message = new RosFrame(socket.subscriptions()[0].id);
+    message.string('unexpected publisher type');
+    socket.server(message.done());
+    expect(source.getLatestTopicMessage(simWorldCloud)).toEqual({ data: 'unexpected publisher type' });
+    expect(source.getSceneSnapshot().pointClouds[simWorldCloud]).toBeUndefined();
+  } finally {
+    source.dispose();
+  }
+});
+
+it('keeps the A2W marker inspector readable for Marker types outside its local path display', () => {
+  const socket = new ReplaySocket();
+  const source = new LiveRobotDataSource({ socketFactory: () => socket });
+  const topic = '/local_planner/optimal_path';
+  try {
+    source.connect('unitree-a2w');
+    socket.announce();
+    source.subscribeTopicMessage(topic, () => {});
+    const id = socket.subscriptions().find(({ channelId }) => channelId === 9)?.id;
+    expect(id).toBeDefined();
+    const message = new RosFrame(id!);
+    message.header('camera_init', 12);
+    message.string('planner'); message.u32(3); message.u32(7); message.u32(0);
+    socket.server(message.done());
+    expect(source.getLatestTopicMessage(topic)).toMatchObject({ namespace: 'planner', id: 3, type: 7 });
+    expect(source.getSceneSnapshot().paths[topic]).toBeUndefined();
+  } finally {
+    source.dispose();
+  }
+});
+
+it('opens an explicit generic gateway and decodes discovered ROS 2 schemas on demand', () => {
+  const socket = new ReplaySocket();
+  const factory = vi.fn(() => socket);
+  const source = new LiveRobotDataSource({
+    profile: 'generic', url: 'wss://robot.example/ros', deviceName: 'Test robot', domainId: 42, socketFactory: factory,
+  });
+  try {
+    expect(source.connect(source.listDevices()[0].id)).toBe(true);
+    expect(factory).toHaveBeenCalledWith('wss://robot.example/ros', expect.any(Array));
+    socket.announce([{
+      id: 14, topic: '/diagnostic_sample', schemaName: 'robot_msgs/msg/DiagnosticSample',
+      encoding: 'cdr', schemaEncoding: 'ros2msg', schema: [
+        'robot_msgs/Stats stats', 'uint8[] data', 'bool healthy', '===', 'MSG: robot_msgs/Stats',
+        'uint64 total_count', 'string label',
+      ].join('\n'),
+    }, {
+      id: 15, topic: '/opaque', schemaName: 'robot_msgs/msg/Opaque', encoding: 'cdr', schemaEncoding: 'ros2idl',
+      schema: 'module robot_msgs {};',
+    }]);
+    expect(source.getActiveDevice()).toMatchObject({ name: 'Test robot', domainId: 42, capabilities: { canTeleop: false } });
+    expect(source.getTopics().map(({ name }) => name)).toEqual(['/diagnostic_sample', '/opaque']);
+    expect(socket.subscriptions()).toEqual([]);
+    const remove = source.subscribeTopicMessage('/diagnostic_sample', () => {});
+    const message = new RosFrame(socket.subscriptions()[0].id);
+    message.u64(9_007_199_254_740_993n);
+    message.string('front lidar');
+    message.u32(64);
+    for (let i = 0; i < 64; i++) message.u8(i);
+    message.u8(1);
+    socket.server(message.done());
+    expect(source.getLatestTopicMessage('/diagnostic_sample')).toMatchObject({
+      stats: { total_count: '9007199254740993', label: 'front lidar' },
+      data: { count: 64 }, healthy: true,
+    });
+    remove();
+    expect(socket.sent.at(-1)?.op).toBe('unsubscribe');
+    source.subscribeTopicMessage('/opaque', () => {});
+    const opaque = new RosFrame(socket.subscriptions().at(-1)!.id);
+    opaque.u32(12);
+    socket.server(opaque.done());
+    expect(source.getLatestTopicMessage('/opaque')).toMatchObject({
+      message_type: 'robot_msgs/msg/Opaque', encoding: 'cdr', payload_bytes: 8,
+    });
+    expect(source.getTopics().find(({ name }) => name === '/opaque')).toMatchObject({
+      status: 'active', note: expect.stringContaining('ros2idl'),
+    });
+  } finally {
+    source.dispose();
+  }
+});
+
+it('decodes PGO MarkerArray using ROS marker IDs, actions, frame and simulation lifetime', () => {
+  const { source, socket, clock } = simulationReplay();
+  const topic = '/pgo/loop_markers';
+  const now = vi.spyOn(performance, 'now').mockReturnValue(100);
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  function replayMarkers(markers: {
+    ns: string; id: number; shape: number; action?: number; lifetime?: number; frameLocked?: boolean;
+  }[]) {
+    const id = socket.subscriptions().find(({ channelId }) => channelId === 20)?.id;
+    expect(id).toBeDefined();
+    const frame = new RosFrame(id!, 2_048);
+    frame.u32(markers.length);
+    for (const { ns, id, shape, action = 0, lifetime = 0, frameLocked = false } of markers) {
+      frame.header(action === 0 ? 'map' : '', 12);
+      frame.string(ns); frame.u32(id); frame.u32(shape); frame.u32(action);
+      frame.pose(1, 2, 3);
+      for (const scale of [0.5, 0.75, 1]) frame.f64(scale);
+      for (const channel of [0.25, 0.5, 0.75, 1]) frame.f32(channel);
+      frame.stamp(lifetime); frame.u8(frameLocked ? 1 : 0);
+      frame.u32(action === 0 ? 2 : 0);
+      if (action === 0) for (const coordinate of [0, 0, 0, 4, 5, 6]) frame.f64(coordinate);
+      frame.u32(0); // per-vertex colors
+      frame.string(''); frame.string(''); frame.u8(0);
+    }
+    socket.server(frame.done());
+  }
+  try {
+    source.setLayerTopics([topic]);
+    source.connect('go2-sim');
+    socket.announce([...simChannels, { id: 20, topic, encoding: 'cdr', schemaName: 'visualization_msgs/msg/MarkerArray' }]);
+    clock(12);
+    replayMarkers([
+      { ns: 'pgo_nodes', id: 0, shape: 7, lifetime: 1 },
+      { ns: 'pgo_edges', id: 1, shape: 5, frameLocked: true },
+    ]);
+    const first = source.getSceneSnapshot().markers?.[topic];
+    expect(first).toEqual([
+      {
+        id: 'pgo_nodes/0', frameId: 'map', stampNs: 12_000_000_000n, shape: 'sphere_list',
+        points: [[1, 2, 3], [5, 7, 9]], color: [0.25, 0.5, 0.75, 1], scale: [0.5, 0.75, 1],
+      },
+      expect.objectContaining({
+        id: 'pgo_edges/1', frameId: 'map', stampNs: 12_000_000_000n, shape: 'line_list',
+        points: [[1, 2, 3], [5, 7, 9]], frameLocked: true,
+      }),
+    ]);
+    expect(source.getSceneSnapshot().markers?.[topic]).toBe(first);
+    clock(13);
+    expect(source.getSceneSnapshot().markers?.[topic]).toHaveLength(1);
+    now.mockReturnValue(10_000);
+    vi.advanceTimersByTime(10_000);
+    expect(source.getTopics().find(({ name }) => name === topic)?.status).toBe('active');
+    clock(12);
+    replayMarkers([{ ns: 'pgo_nodes', id: 0, shape: 7 }, { ns: 'pgo_edges', id: 1, shape: 5 }]);
+    replayMarkers([{ ns: 'pgo_edges', id: 1, shape: 5, action: 2 }]);
+    expect(source.getSceneSnapshot().markers?.[topic]?.map(({ id }) => id)).toEqual(['pgo_nodes/0']);
+    replayMarkers([{ ns: '', id: 0, shape: 0, action: 3 }]);
+    expect(source.getSceneSnapshot().markers?.[topic]).toEqual([]);
+  } finally {
+    source.dispose();
+    vi.useRealTimers();
+    now.mockRestore();
+  }
+});
+
+it('replays an rclpy MarkerArray containing the extended texture and mesh fields', () => {
+  const { source, socket, clock } = simulationReplay();
+  const topic = '/pgo/loop_markers';
+  try {
+    source.setLayerTopics([topic]);
+    source.connect('go2-sim');
+    socket.announce([...simChannels, {
+      id: 20, topic, encoding: 'cdr', schemaName: 'visualization_msgs/msg/MarkerArray', schemaEncoding: 'ros2msg',
+      schema: 'Marker[] markers\n===\nMSG: visualization_msgs/Marker\nstring texture_resource\nMeshFile mesh_file\n',
+    }]);
+    clock(12);
+    const id = socket.subscriptions().find(({ channelId }) => channelId === 20)?.id;
+    expect(id).toBeDefined();
+    // rclpy.serialization.serialize_message with the installed ROS 2 visualization_msgs interfaces.
+    const cdr =
+      'AAEAAAIAAAAMAAAAAAAAAAQAAABtYXAACgAAAHBnb19ub2RlcwAAAAAAAAAHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' +
+      'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAPA/MzMzMzMz0z8zMzMzMzPTPzMzMzMzM9M/AACAP83MTD8AAAAAAACAPwAAAAAAAAAAAHsAAAIAAAAAAAAA' +
+      'AADwPwAAAAAAAABAAAAAAAAACEAAAAAAAAAQQAAAAAAAABRAAAAAAAAAGEAAAAAAAQAAAAB7AAAAAAAAAAAAAAEAAAAAewAAAQAAAAB7AAAAAAAA' +
+      'AAAAAAEAAAAAewAAAQAAAAB7AAABAAAAAHsAAAAAAAAAewAADAAAAAAAAAAEAAAAbWFwAAoAAABwZ29fZWRnZXMAAAABAAAABQAAAAAAAAAAAAAA' +
+      'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADwP5qZmZmZmbk/AAAAAAAAAAAAAAAAAAAAAAAAAADNzEw/' +
+      'AAAAAAAAgD8AAAAAAAAAAAB7AAACAAAAAAAAAAAA8D8AAAAAAAAAQAAAAAAAAAhAAAAAAAAAEEAAAAAAAAAUQAAAAAAAABhAAAAAAAEAAAAAewAA' +
+      'AAAAAAAAAAABAAAAAHsAAAEAAAAAewAAAAAAAAAAAAABAAAAAHsAAAEAAAAAewAAAQAAAAB7AAAAAAAAAA==';
+    socket.server(tfFrame(id!, cdr));
+    expect(source.getSceneSnapshot().markers?.[topic]).toMatchObject([
+      { id: 'pgo_nodes/0', shape: 'sphere_list', points: [[1, 2, 3], [4, 5, 6]] },
+      { id: 'pgo_edges/1', shape: 'line_list', points: [[1, 2, 3], [4, 5, 6]] },
+    ]);
+  } finally {
+    source.dispose();
+  }
+});
+
+it('populates editable LaserScan and OccupancyGrid layers from discovered CDR channels', () => {
+  const { source, socket, clock } = simulationReplay();
+  try {
+    source.setLayerTopics(['/laser_scan', '/world_map']);
+    source.connect('go2-sim');
+    socket.announce([...simChannels,
+      { id: 21, topic: '/laser_scan', encoding: 'cdr', schemaName: 'sensor_msgs/msg/LaserScan' },
+      { id: 22, topic: '/world_map', encoding: 'cdr', schemaName: 'nav_msgs/msg/OccupancyGrid' },
+    ]);
+    clock(12);
+    const scanId = socket.subscriptions().find(({ channelId }) => channelId === 21)?.id;
+    const gridId = socket.subscriptions().find(({ channelId }) => channelId === 22)?.id;
+    expect([scanId, gridId]).not.toContain(undefined);
+    const scan = new RosFrame(scanId!);
+    scan.header('lidar', 12);
+    for (const value of [0, Math.PI, Math.PI / 2, 0, 0.1, 0.25, 10]) scan.f32(value);
+    scan.u32(3);
+    for (const value of [2, 1, Infinity]) scan.f32(value);
+    scan.u32(0);
+    socket.server(scan.done());
+    const grid = new RosFrame(gridId!);
+    grid.header('map', 12); grid.stamp(12); grid.f32(0.5);
+    grid.u32(2); grid.u32(2); grid.pose(1, 2, 0);
+    grid.u32(4);
+    for (const cell of [255, 0, 50, 100]) grid.u8(cell);
+    socket.server(grid.done());
+    const scene = source.getSceneSnapshot();
+    expect(scene.pointClouds['/laser_scan']).toMatchObject({ frameId: 'lidar', stampNs: 12_000_000_000n, pointCount: 2 });
+    const positions = Array.from(scene.pointClouds['/laser_scan'].positions);
+    expect(positions[0]).toBeCloseTo(2);
+    expect(positions[4]).toBeCloseTo(1);
+    expect(scene.occupancyGrids['/world_map']).toMatchObject({
+      frameId: 'map', resolution: 0.5, width: 2, height: 2, origin: { x: 1, y: 2, yawRad: 0 },
+      data: new Int8Array([-1, 0, 50, 100]),
+    });
   } finally {
     source.dispose();
   }
@@ -373,6 +618,63 @@ it('clears the old Go2 epoch and rejects late scans, dynamic TF and path frames 
     expect(source.getSceneSnapshot().paths[simPath]).toMatchObject({
       stampNs: 1_200_000_000n, points: [[3, 4, 5], [4, 5, 6]],
     });
+  } finally {
+    source.dispose();
+  }
+});
+
+it('keeps a once-published occupancy grid and its inspector sample across a ROS clock rewind', () => {
+  const { source, socket, clock, grid } = simulationReplay();
+  const now = vi.spyOn(performance, 'now').mockReturnValue(100);
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    source.setLayerTopics(['/map']);
+    source.connect('go2-sim');
+    socket.announce([...simChannels, { id: 22, topic: '/map', encoding: 'cdr', schemaName: 'nav_msgs/msg/OccupancyGrid' }]);
+    clock(12);
+    grid(22, 12);
+    const map = source.getSceneSnapshot().occupancyGrids['/map'];
+    const sample = source.getLatestTopicMessage('/map');
+    expect(map).toBeDefined();
+    expect(sample).toBeTruthy();
+    clock(1);
+    expect(source.getSceneSnapshot().occupancyGrids['/map']).toBe(map);
+    expect(source.getLatestTopicMessage('/map')).toBe(sample);
+    expect(socket.subscriptions().filter(({ channelId }) => channelId === 22)).toHaveLength(1);
+    now.mockReturnValue(10_000);
+    vi.advanceTimersByTime(10_000);
+    expect(source.getTopics().find(({ name }) => name === '/map')?.status).toBe('active');
+  } finally {
+    source.dispose();
+    vi.useRealTimers();
+    now.mockRestore();
+  }
+});
+
+it('replays unchanged latched channels after replacing TF without restarting cloud subscriptions', () => {
+  const { source, socket, grid } = simulationReplay();
+  try {
+    source.setLayerTopics(['/map', '/pgo/loop_markers', simWorldCloud]);
+    source.connect('go2-sim');
+    socket.announce([...simChannels,
+      { id: 20, topic: '/pgo/loop_markers', encoding: 'cdr', schemaName: 'visualization_msgs/msg/MarkerArray' },
+      { id: 22, topic: '/map', encoding: 'cdr', schemaName: 'nav_msgs/msg/OccupancyGrid' },
+    ]);
+    grid(22, 12);
+    expect(source.getSceneSnapshot().occupancyGrids['/map']?.data).toEqual(new Int8Array([0, 100]));
+    socket.server({ op: 'unadvertise', channelIds: [2] });
+    socket.server({ op: 'advertise', channels: [
+      { id: 23, topic: '/tf', encoding: 'cdr', schemaName: 'tf2_msgs/msg/TFMessage' },
+    ] });
+
+    const after = socket.subscriptions().map(({ channelId }) => channelId);
+    expect(after.filter((id) => id === 4)).toHaveLength(1);
+    expect(after.filter((id) => id === 3)).toHaveLength(2);
+    expect(after.filter((id) => id === 22)).toHaveLength(2);
+    expect(after.filter((id) => id === 20)).toHaveLength(2);
+    expect(after).toContain(23);
+    grid(22, 12);
+    expect(source.getSceneSnapshot().occupancyGrids['/map']?.data).toEqual(new Int8Array([0, 100]));
   } finally {
     source.dispose();
   }

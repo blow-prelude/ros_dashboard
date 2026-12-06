@@ -14,7 +14,12 @@ import type {
 } from '@/data/contracts';
 import { WAREHOUSE_BLUEPRINT } from '@/data/demoFixtures';
 import { DEFAULT_TELEOP_SETTINGS } from '@/features/teleop/teleopConfig';
-import { WORKBENCH_PRESETS, type PresetId } from '@/config/presetRegistry';
+import type { PresetId } from '@/config/presetRegistry';
+import { DISPLAY_CONFIG_LIMITS, type AddableLayerKind } from '@/config/displayConfig';
+import {
+  createSceneLayer, isFixedFrame, isLayerLabel, isLayerTopic, parseDisplayConfiguration,
+  serializeDisplayConfiguration, type DisplayImportResult,
+} from '@/app/displayConfiguration';
 import { loadPersistedPrefs, savePersistedPrefs, type PresetPreferences } from '@/app/persistence';
 
 export type ViewportTool = 'pan' | 'rotate' | 'zoom' | 'pick_initial' | 'pick_goal';
@@ -103,10 +108,16 @@ export interface WorkbenchUiState {
   triggerCameraZoom: (direction: 1 | -1) => void;
 
   setPresetId: (presetId: PresetId) => void;
-  setFixedFrame: (frame: FixedFrameId) => void;
+  setFixedFrame: (frame: FixedFrameId) => boolean;
   setSelectedLayerId: (layerId: string) => void;
+  addLayer: (kind: AddableLayerKind, topic?: string) => void;
+  removeLayer: (layerId: string) => void;
+  renameLayer: (layerId: string, label: string) => boolean;
+  setLayerTopic: (layerId: string, topic: string) => boolean;
   toggleLayerVisibility: (layerId: string) => void;
   updateLayer: <T extends LayerConfig>(layerId: string, patch: Partial<T>) => void;
+  exportDisplayConfig: () => string;
+  importDisplayConfig: (text: string, targetPreset?: PresetId) => DisplayImportResult;
 
   setTeleopEnabled: (enabled: boolean) => void;
   saveTeleopSettings: (settings: TeleopSettings) => void;
@@ -132,9 +143,14 @@ function persistSubset(state: WorkbenchUiState): void {
     layersByPreset: state.layersByPreset,
     fixedFrame: state.fixedFrame,
     layers: state.layers,
+    viewMode: state.viewMode,
     teleopSettings: state.teleopSettings,
     manualDraft: state.manualDraft,
   });
+}
+
+function defaultSelectedLayer(layers: LayerConfig[]): string {
+  return layers.find(({ kind }) => kind === 'pointcloud')?.id ?? layers[0]?.id ?? '';
 }
 
 export const useUiStore = create<WorkbenchUiState>((set, get) => ({
@@ -151,7 +167,7 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
   connectionModalOpen: false,
   teleopSettingsModalOpen: false,
 
-  viewMode: '3d',
+  viewMode: initialPrefs.viewMode ?? '3d',
   sceneView: 'scene',
   localMapViewMode: '3d',
   localMapLayers: { pcd: true, tomogram: true },
@@ -165,7 +181,7 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
   layersByPreset: initialPrefs.layersByPreset,
   fixedFrame: initialPrefs.fixedFrame,
   layers: initialPrefs.layers,
-  selectedLayerId: initialPrefs.layers.find(({ kind }) => kind === 'pointcloud')?.id ?? '',
+  selectedLayerId: defaultSelectedLayer(initialPrefs.layers),
 
   teleopEnabled: false,
   teleopSettings: initialPrefs.teleopSettings,
@@ -212,12 +228,14 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
       teleopEnabled: open ? false : s.teleopEnabled,
     })),
 
-  setViewMode: (viewMode) =>
+  setViewMode: (viewMode) => {
     set((s) => ({
       ...(s.sceneView === 'local_map' ? { localMapViewMode: viewMode } : { viewMode }),
       // Rotation tool is disabled in 2D top-down view
       activeTool: viewMode === '2d' && s.activeTool === 'rotate' ? 'pan' : s.activeTool,
-    })),
+    }));
+    if (get().sceneView === 'scene') persistSubset(get());
+  },
 
   setSceneView: (sceneView) => set((state) => ({
     sceneView,
@@ -250,14 +268,12 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
     const current = get();
     if (presetId === current.presetId) return;
     const layersByPreset = { ...current.layersByPreset, [current.presetId]: {
-      fixedFrame: current.fixedFrame, layers: current.layers,
+      fixedFrame: current.fixedFrame, layers: current.layers, viewMode: current.viewMode,
     } };
-    const { fixedFrame, layers } = layersByPreset[presetId];
-    const preset = WORKBENCH_PRESETS[presetId];
+    const { fixedFrame, layers, viewMode = current.viewMode } = layersByPreset[presetId];
     set({
-      presetId, layersByPreset, fixedFrame, layers,
-      ...('viewMode' in preset ? { viewMode: preset.viewMode } : {}),
-      selectedLayerId: layers.find(({ kind }) => kind === 'pointcloud')?.id ?? '',
+      presetId, layersByPreset, fixedFrame, layers, viewMode,
+      selectedLayerId: defaultSelectedLayer(layers),
       activeTool: 'pan', followRobot: false, teleopEnabled: false,
       cameraResetSeq: current.cameraResetSeq + 1,
     });
@@ -265,12 +281,48 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
   },
 
   setFixedFrame: (fixedFrame) => {
-    if (!WORKBENCH_PRESETS[get().presetId].fixedFrames.some(({ id }) => id === fixedFrame)) return;
+    if (!isFixedFrame(fixedFrame)) return false;
     set({ fixedFrame });
     persistSubset(get());
+    return true;
   },
 
   setSelectedLayerId: (selectedLayerId) => set({ selectedLayerId }),
+
+  addLayer: (kind, topic = '') => {
+    const { layers } = get();
+    if (layers.length >= DISPLAY_CONFIG_LIMITS.layerCount || !isLayerTopic(topic)) return;
+    const ids = new Set(layers.map(({ id }) => id));
+    let index = 1;
+    while (ids.has(`${kind}_${index}`)) index += 1;
+    const id = `${kind}_${index}`;
+    set({ layers: [...layers, createSceneLayer(kind, id, topic)], selectedLayerId: id });
+    persistSubset(get());
+  },
+
+  removeLayer: (layerId) => {
+    set(({ layers, selectedLayerId }) => ({
+      layers: layers.filter(({ id }) => id !== layerId),
+      selectedLayerId: selectedLayerId === layerId ? '' : selectedLayerId,
+    }));
+    persistSubset(get());
+  },
+
+  renameLayer: (layerId, label) => {
+    if (!isLayerLabel(label)) return false;
+    get().updateLayer(layerId, { label: label.trim() });
+    return true;
+  },
+
+  setLayerTopic: (layerId, topic) => {
+    if (!isLayerTopic(topic)) return false;
+    set(({ layers }) => ({ layers: layers.map((layer) => {
+      if (layer.id !== layerId || !('topic' in layer) || layer.topic === topic) return layer;
+      return layer.kind === 'pointcloud' ? { ...layer, topic, sliceIndex: undefined } : { ...layer, topic };
+    }) }));
+    persistSubset(get());
+    return true;
+  },
 
   toggleLayerVisibility: (layerId) => {
     set((s) => ({
@@ -292,6 +344,24 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
       ),
     }));
     persistSubset(get());
+  },
+
+  exportDisplayConfig: () => serializeDisplayConfiguration(get()),
+
+  importDisplayConfig: (text, targetPreset) => {
+    const current = get();
+    if (targetPreset !== undefined && targetPreset !== current.presetId) {
+      return { ok: false, message: '读取文件期间已切换预设，请在目标预设中重新加载' };
+    }
+    const result = parseDisplayConfiguration(text);
+    if (!result.ok) return result;
+    const { layers, fixedFrame, viewMode = current.viewMode } = result.configuration;
+    set({
+      layers, fixedFrame, viewMode, selectedLayerId: defaultSelectedLayer(layers),
+      followRobot: false, activeTool: 'pan', teleopEnabled: false, cameraResetSeq: current.cameraResetSeq + 1,
+    });
+    persistSubset(get());
+    return { ok: true };
   },
 
   setTeleopEnabled: (teleopEnabled) => set({ teleopEnabled }),

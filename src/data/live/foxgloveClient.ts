@@ -5,6 +5,8 @@ export interface FoxgloveChannel {
   topic: string;
   encoding: string;
   schemaName: string;
+  schemaEncoding?: string;
+  schema?: string;
 }
 export interface FoxgloveSocket {
   binaryType: BinaryType;
@@ -39,12 +41,14 @@ const PROTOCOLS = ['foxglove.sdk.v1', 'foxglove.websocket.v1'];
 const UNNEEDED_CAPABILITIES = new Set(['clientPublish', 'parameters', 'parametersSubscribe', 'services', 'assets']);
 const MAX_FRAME_BYTES = A2W_LIVE_CONFIG.maxCloudBytes + 65_536;
 const MAX_CHANNELS = 512;
+const MAX_SCHEMA_LENGTH = 128 * 1024;
+const ROS_TOPIC_NAME = /^(?:\/[A-Za-z_][A-Za-z0-9_]*)+$/;
 
 function isChannel(value: unknown): value is FoxgloveChannel {
   if (!value || typeof value !== 'object') return false;
   const ch = value as Partial<FoxgloveChannel>;
   return typeof ch.id === 'number' && Number.isInteger(ch.id) && ch.id >= 0 && ch.id <= 0xffff_ffff &&
-    typeof ch.topic === 'string' && ch.topic.startsWith('/') && ch.topic.length <= 256 &&
+    typeof ch.topic === 'string' && ch.topic.length <= 256 && ROS_TOPIC_NAME.test(ch.topic) &&
     typeof ch.encoding === 'string' && ch.encoding.length <= 64 &&
     typeof ch.schemaName === 'string' && ch.schemaName.length <= 256;
 }
@@ -138,6 +142,7 @@ export class FoxgloveClient {
           this.session = session;
           this.opened = true;
           this.events.opened(this.socket.protocol, session);
+          if (this.channels.size > 0) this.events.catalog([...this.channels.values()]);
           this.sync();
         }
         break;
@@ -145,10 +150,15 @@ export class FoxgloveClient {
       case 'advertise':
         if (!Array.isArray(data.channels)) return;
         for (const channel of data.channels) {
-          if (this.channels.size >= MAX_CHANNELS) break;
-          if (isChannel(channel)) this.channels.set(channel.id, channel);
+          if (!isChannel(channel) || (this.channels.size >= MAX_CHANNELS && !this.channels.has(channel.id))) continue;
+          const { id, topic, encoding, schemaName, schemaEncoding, schema } = channel;
+          this.channels.set(id, {
+            id, topic, encoding, schemaName,
+            ...(typeof schemaEncoding === 'string' && schemaEncoding.length <= 64 && { schemaEncoding }),
+            ...(typeof schema === 'string' && schema.length <= MAX_SCHEMA_LENGTH && { schema }),
+          });
         }
-        this.events.catalog([...this.channels.values()]);
+        if (this.opened) this.events.catalog([...this.channels.values()]);
         this.sync();
         break;
       case 'unadvertise':
@@ -160,7 +170,7 @@ export class FoxgloveClient {
           if (subscription !== undefined) this.subscriptionChannels.delete(subscription);
           this.subscriptions.delete(id);
         }
-        this.events.catalog([...this.channels.values()]);
+        if (this.opened) this.events.catalog([...this.channels.values()]);
         this.sync();
         break;
       case 'status':
@@ -189,7 +199,7 @@ export class FoxgloveClient {
     const chosen = new Set<string>();
     for (const channel of this.channels.values()) {
       const oldId = this.subscriptions.get(channel.id);
-      const wanted = channel.encoding === 'cdr' && this.desired.has(channel.topic) && !chosen.has(channel.topic) &&
+      const wanted = this.desired.has(channel.topic) && !chosen.has(channel.topic) &&
         (this.options.acceptsChannel?.(channel) ?? true);
       if (!wanted && oldId !== undefined) {
         subscriptionIds.push(oldId);
@@ -198,7 +208,10 @@ export class FoxgloveClient {
       }
       if (!wanted) continue;
       chosen.add(channel.topic);
-      if (oldId !== undefined) continue;
+      if (oldId !== undefined) {
+        this.subscriptionChannels.set(oldId, channel);
+        continue;
+      }
       const id = this.nextId++;
       this.subscriptions.set(channel.id, id);
       this.subscriptionChannels.set(id, channel);

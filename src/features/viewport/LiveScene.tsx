@@ -8,6 +8,8 @@ import type { LiveProfileId, SceneSnapshot } from '@/data/contracts';
 import { LivePointCloud } from './renderers/LivePointCloud';
 import { LivePath } from './renderers/LivePath';
 import { LiveTf } from './renderers/LiveTf';
+import { LiveMarkers } from './renderers/LiveMarkers';
+import { LiveOccupancyGrid } from './renderers/LiveOccupancyGrid';
 
 interface LiveSceneProps {
   profileId: LiveProfileId;
@@ -43,8 +45,12 @@ export function LiveScene({ profileId, active, connectedProfile }: LiveSceneProp
           case 'path':
             return active && <LivePath key={layer.id} layer={layer} {...props} />;
           case 'tf':
-            return active && <LiveTf key={layer.id} layer={layer} keyFrames={config.keyFrames}
-              labelOffsets={config.labelOffsets} {...props} />;
+            return active && <LiveTf key={layer.id} layer={layer} labelOffsets={config.labelOffsets} {...props} />;
+          case 'markers':
+            return active && <LiveMarkers key={layer.id} layer={layer} {...props} />;
+          case 'occupancy_map':
+          case 'costmap':
+            return active && <LiveOccupancyGrid key={layer.id} layer={layer} {...props} />;
           default:
             return null;
         }

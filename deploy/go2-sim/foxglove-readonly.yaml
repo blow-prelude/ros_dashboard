@@ -14,11 +14,4 @@
     param_whitelist: ["(?!)"]
     service_whitelist: ["(?!)"]
     asset_uri_allowlist: ["(?!)"]
-    topic_whitelist:
-      - "^/tf$"
-      - "^/tf_static$"
-      - "^/clock$"
-      - "^/fastlio2/world_cloud$"
-      - "^/fastlio2/body_cloud$"
-      - "^/fastlio2/lio_path$"
-      - "^/fastlio2/lio_odom$"
+    topic_whitelist: [".*"]

@@ -1,10 +1,17 @@
 import { A2W_LIVE_CONFIG } from '@/config/unitreeA2wConfig';
-import type { PathData, PointCloudData, Quaternion, Ros2OdometryMessage, TfEdge } from '@/data/contracts';
+import type { OccupancyGridData, PathData, PointCloudData, Quaternion, Ros2OdometryMessage, SceneMarker, TfEdge } from '@/data/contracts';
 import { CdrReader } from './cdr';
 
 const MAX_PATH_POINTS = 10_000;
+const MAX_TF_FRAME_ID_BYTES = 256;
 const MAX_RAW_PATH_POSES = 300_000;
 const MAX_MARKER_POINTS = 100_000;
+const MAX_MARKERS_PER_MESSAGE = 512;
+const MAX_GRID_CELLS = 4_194_304;
+const MAX_GRID_DIMENSION = 4096;
+const MARKER_SHAPES: Readonly<Partial<Record<number, SceneMarker['shape']>>> = {
+  4: 'line_strip', 5: 'line_list', 7: 'sphere_list', 8: 'points',
+};
 
 export function stampNs(stamp: { sec: number; nanosec: number }): bigint {
   return BigInt(stamp.sec) * 1_000_000_000n + BigInt(stamp.nanosec);
@@ -35,8 +42,8 @@ export function yawFromQuaternion({ x, y, z, w }: Quaternion): number {
 }
 
 function transform(reader: CdrReader, isStatic: boolean): TfEdge | undefined {
-  const header = reader.header();
-  const childFrame = reader.string();
+  const header = reader.header(MAX_TF_FRAME_ID_BYTES + 1);
+  const childFrame = reader.string(MAX_TF_FRAME_ID_BYTES + 1);
   const translation = vector(reader);
   const rotation = normalize(quaternion(reader));
   const parentFrame = header.frame_id;
@@ -303,4 +310,152 @@ export function decodeAlignment(payload: Uint8Array) {
     throw new Error('重定位状态无效');
   }
   return { session, mapId, generation, revision, sequence, state, validityMs, heartbeatMs, publishedAt, edge };
+}
+
+function readSceneMarker(reader: CdrReader, remainingPoints: number, embeddedAssets: boolean) {
+  const header = reader.header();
+  const ns = reader.string();
+  const id = reader.i32();
+  const type = reader.i32();
+  const action = reader.i32();
+  const origin = vector(reader);
+  const rotation = normalize(quaternion(reader));
+  const scale = vector(reader);
+  const color = [reader.f32(), reader.f32(), reader.f32(), reader.f32()] as const;
+  const lifetime = reader.stamp();
+  const frame_locked = reader.bool();
+  const shape = MARKER_SHAPES[type];
+  const pointsCount = reader.count(MAX_MARKER_POINTS, 24);
+  const points: [number, number, number][] = [];
+  const canDraw = action === 0 && shape !== undefined && pointsCount > 0;
+  if (canDraw) {
+    if (pointsCount > remainingPoints || !header.frame_id || !rotation ||
+      !origin.every(Number.isFinite) || !scale.every((value) => Number.isFinite(value) && value >= 0) ||
+      !color.every(Number.isFinite) || lifetime.sec < 0 || (shape === 'line_list' && pointsCount % 2 !== 0)) {
+      throw new Error('Marker 位置、样式或点数量无效');
+    }
+    for (let i = 0; i < pointsCount; i++) {
+      const [x, y, z] = rotate(vector(reader), rotation);
+      const point: [number, number, number] = [x + origin[0], y + origin[1], z + origin[2]];
+      if (!point.every(Number.isFinite)) throw new Error('Marker 坐标无效');
+      points.push(point);
+    }
+  } else if (pointsCount > 0) {
+    reader.skip(pointsCount * 24, 8);
+  }
+  const colorsCount = reader.count(MAX_MARKER_POINTS, 16);
+  if (colorsCount > 0) reader.skip(colorsCount * 16, 4);
+  if (embeddedAssets) {
+    reader.string(); // texture_resource
+    reader.header(); // CompressedImage header
+    reader.string(); // CompressedImage format
+    reader.skip(reader.count(A2W_LIVE_CONFIG.maxCloudBytes, 1)); // CompressedImage data
+    const uvCount = reader.count(MAX_MARKER_POINTS, 8);
+    if (uvCount > 0) reader.skip(uvCount * 8, 4);
+  }
+  const text = reader.string();
+  reader.string(); // mesh_resource
+  if (embeddedAssets) {
+    reader.string(); // MeshFile filename
+    reader.skip(reader.count(A2W_LIVE_CONFIG.maxCloudBytes, 1)); // MeshFile data
+  }
+  reader.bool(); // mesh_use_embedded_materials
+  const key = `${ns}/${id}`;
+  const stamp = stampNs(header.stamp);
+  const marker: SceneMarker | undefined = canDraw ? {
+    id: key, frameId: header.frame_id, stampNs: stamp === 0n ? undefined : stamp,
+    ...(frame_locked && { frameLocked: true }),
+    shape, points, color, scale,
+  } : undefined;
+  return {
+    key, ns, action, stamp, marker, lifetimeNs: stampNs(lifetime), unsupported: action === 0 && shape === undefined,
+    summary: { header, ns, id, type, action, scale: xyz(scale), color, lifetime, frame_locked,
+      points_count: pointsCount, colors_count: colorsCount, text: text.slice(0, 512) },
+  };
+}
+
+function readSceneMarkers(payload: Uint8Array, array: boolean, embeddedAssets: boolean) {
+  const reader = new CdrReader(payload);
+  const count = array ? reader.count(MAX_MARKERS_PER_MESSAGE, 100) : 1;
+  const updates: ReturnType<typeof readSceneMarker>[] = [];
+  let remainingPoints = MAX_MARKER_POINTS;
+  for (let i = 0; i < count; i++) {
+    const update = readSceneMarker(reader, remainingPoints, embeddedAssets);
+    updates.push(update);
+    remainingPoints -= update.marker?.points.length ?? 0;
+  }
+  if (reader.remaining > 3) throw new Error('Marker 消息包含与定义不符的字段');
+  const summary = array ? { markers_count: count, markers: updates.slice(0, 8).map(({ summary }) => summary) } : updates[0].summary;
+  return { updates, summary };
+}
+
+export function decodeSceneMarkers(payload: Uint8Array, array: boolean, schema?: string) {
+  if (schema) return readSceneMarkers(payload, array, schema.includes('texture_resource'));
+  try {
+    return readSceneMarkers(payload, array, false);
+  } catch {
+    return readSceneMarkers(payload, array, true);
+  }
+}
+
+export function decodeLaserScan(payload: Uint8Array) {
+  const reader = new CdrReader(payload);
+  const header = reader.header();
+  const angle_min = reader.f32();
+  const angle_max = reader.f32();
+  const angle_increment = reader.f32();
+  const time_increment = reader.f32();
+  const scan_time = reader.f32();
+  const range_min = reader.f32();
+  const range_max = reader.f32();
+  if (!header.frame_id || ![angle_min, angle_max, angle_increment, time_increment, scan_time, range_min, range_max].every(Number.isFinite) ||
+    range_min < 0 || range_max < range_min) throw new Error('LaserScan 角度或距离范围无效');
+
+  const count = reader.count(A2W_LIVE_CONFIG.maxCloudPoints, 4);
+  const positions = new Float32Array(count * 3);
+  let pointCount = 0;
+  for (let i = 0; i < count; i++) {
+    const range = reader.f32();
+    if (!Number.isFinite(range) || range < range_min || range > range_max) continue;
+    const angle = angle_min + angle_increment * i;
+    positions[pointCount * 3] = range * Math.cos(angle);
+    positions[pointCount * 3 + 1] = range * Math.sin(angle);
+    pointCount++;
+  }
+  const intensities = reader.count(A2W_LIVE_CONFIG.maxCloudPoints, 4);
+  if (intensities > 0) reader.skip(intensities * 4, 4);
+  const cloud: PointCloudData = {
+    frameId: header.frame_id, stampNs: stampNs(header.stamp), pointCount, positions: positions.subarray(0, pointCount * 3),
+  };
+  return {
+    cloud, summary: { header, angle_min, angle_max, angle_increment, time_increment, scan_time, range_min, range_max,
+      ranges: `[float32[${count}] · 已折叠摘要]`, intensities: `[float32[${intensities}] · 已折叠摘要]`, displayed_point_count: pointCount },
+  };
+}
+
+export function decodeOccupancyGrid(payload: Uint8Array) {
+  const reader = new CdrReader(payload);
+  const header = reader.header();
+  const map_load_time = reader.stamp();
+  const resolution = reader.f32();
+  const width = reader.u32();
+  const height = reader.u32();
+  const position = vector(reader);
+  const orientation = normalize(quaternion(reader));
+  const count = reader.count(MAX_GRID_CELLS, 1);
+  if (!header.frame_id || !orientation || !position.every(Number.isFinite) || !Number.isFinite(resolution) || resolution <= 0 ||
+      width === 0 || height === 0 || width > MAX_GRID_DIMENSION || height > MAX_GRID_DIMENSION || width * height !== count) {
+    throw new Error('OccupancyGrid 尺寸、分辨率或原点无效');
+  }
+  const bytes = reader.bytes(count);
+  const [x, y, originZ] = position;
+  const grid: OccupancyGridData = {
+    frameId: header.frame_id, stampNs: stampNs(header.stamp), width, height, resolution, originZ,
+    origin: { x, y, yawRad: yawFromQuaternion(orientation), frameId: header.frame_id },
+    data: new Int8Array(bytes.buffer, bytes.byteOffset, bytes.length),
+  };
+  return {
+    grid, summary: { header, info: { map_load_time, resolution, width, height, origin: { position: xyz(position), orientation } },
+      data: `[int8[${count}] · 已折叠摘要]` },
+  };
 }

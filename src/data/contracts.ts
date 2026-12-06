@@ -4,10 +4,10 @@
  */
 
 export type DataMode = 'mock' | 'live';
-export type LiveProfileId = 'a2w' | 'go2_sim';
+export type LiveProfileId = 'a2w' | 'go2_sim' | 'generic';
 export type ConnectionStatus = 'connected' | 'disconnected';
 export type ChassisType = 'differential' | 'omnidirectional';
-export type FixedFrameId = 'map' | 'odom' | 'base_link' | 'camera_init' | 'body' | 'base' | 'lidar';
+export type FixedFrameId = string;
 
 export interface RobotCapabilities {
   canTeleop: boolean;
@@ -90,6 +90,8 @@ export interface OccupancyGridData {
   width: number;
   height: number;
   origin: Pose2D;
+  originZ?: number;
+  stampNs?: bigint;
   /** Standard ROS occupancy values: -1 unknown, 0 free, 100 occupied; costmap: 0..100 */
   data: Int8Array;
 }
@@ -120,6 +122,17 @@ export interface PathData {
   stampNs?: bigint;
 }
 
+export interface SceneMarker {
+  id: string;
+  frameId: string;
+  stampNs?: bigint;
+  frameLocked?: boolean;
+  shape: 'line_list' | 'line_strip' | 'sphere_list' | 'points';
+  points: readonly (readonly [number, number, number])[];
+  color: readonly [number, number, number, number];
+  scale: readonly [number, number, number];
+}
+
 export interface SceneBoxObstacle {
   id: string;
   label?: string;
@@ -139,6 +152,7 @@ export interface SceneSnapshot {
   occupancyGrids: Readonly<Record<string, OccupancyGridData>>;
   pointClouds: Readonly<Record<string, PointCloudData>>;
   paths: Readonly<Record<string, PathData>>;
+  markers?: Readonly<Record<string, readonly SceneMarker[]>>;
   localPath: PathData;
 }
 
@@ -170,6 +184,7 @@ export type TopicHealth = 'active' | 'no_data' | 'type_mismatch' | 'missing_tf';
 export interface TopicMeta {
   name: string;
   messageType: string;
+  advertised?: boolean;
   hz: number;
   frameId?: string;
   status: TopicHealth;
@@ -184,6 +199,7 @@ export type LayerKind =
   | 'occupancy_map'
   | 'costmap'
   | 'path'
+  | 'markers'
   | 'image_projection';
 
 interface BaseLayerConfig {
@@ -203,6 +219,7 @@ export interface TfLayerConfig extends BaseLayerConfig {
   kind: 'tf';
   axisLength: number;
   showLabels: boolean;
+  frameScope?: 'auto' | 'tree' | 'preset';
   frameWhitelist?: readonly string[];
 }
 
@@ -249,6 +266,12 @@ export interface ImageProjectionLayerConfig extends BaseLayerConfig {
   opacity: number;
 }
 
+export interface MarkerLayerConfig extends BaseLayerConfig {
+  kind: 'markers';
+  topic: string;
+  opacity: number;
+}
+
 export type LayerConfig =
   | RobotModelLayerConfig
   | TfLayerConfig
@@ -256,6 +279,7 @@ export type LayerConfig =
   | OccupancyMapLayerConfig
   | CostmapLayerConfig
   | PathLayerConfig
+  | MarkerLayerConfig
   | ImageProjectionLayerConfig;
 
 export type TeleopActionId =
@@ -306,6 +330,7 @@ export interface RobotDataSource {
 
   setLayerTopics?(topics: readonly string[]): void;
   getLiveTransform?(target: string, source: string, stampNs?: bigint): Transform3D | undefined;
+  getLiveTfFrames?(): ReadonlySet<string>;
   getLiveFrameStatus?(target: string, frame: string): 'online' | 'unpublished' | 'unavailable';
   getLiveSceneEpoch?(): number;
   subscribeTopics?(notify: () => void): () => void;

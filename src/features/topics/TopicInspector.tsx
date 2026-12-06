@@ -9,7 +9,8 @@ export function TopicInspector() {
   const open = useUiStore((s) => s.topicInspectorOpen);
   const setOpen = useUiStore((s) => s.setTopicInspectorOpen);
 
-  const topics = useSourceTopics();
+  const catalog = useSourceTopics();
+  const topics = useMemo(() => catalog.filter((topic) => topic.advertised !== false), [catalog]);
   const [query, setQuery] = useState('');
   const [requestedTopic, setSelectedTopic] = useState('');
   const selectedTopic = topics.some(({ name }) => name === requestedTopic) ? requestedTopic : topics[0]?.name ?? '';
@@ -37,10 +38,13 @@ export function TopicInspector() {
   const selectedMeta = topics.find((t) => t.name === selectedTopic);
   const formattedJson = useMemo(() => JSON.stringify(messagePayload, null, 2) ?? 'null', [messagePayload]);
   const topicLabel = source.mode === 'live' ? LIVE_PROFILES[source.liveProfile ?? 'a2w'].topicLabel : '示例';
+  const notice = selectedMeta?.warning ?? selectedMeta?.note;
+  const canCopy = Boolean(messagePayload != null && navigator.clipboard);
 
   const handleCopy = async () => {
+    if (!canCopy) return;
     try {
-      await navigator.clipboard?.writeText(formattedJson);
+      await navigator.clipboard.writeText(formattedJson);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -122,7 +126,7 @@ export function TopicInspector() {
             {paused ? <Play size={12} /> : <Pause size={12} />}
             {paused ? '继续刷新' : '暂停查看'}
           </button>
-          <button type="button" className="wb-btn wb-btn-sm" onClick={handleCopy}>
+          <button type="button" className="wb-btn wb-btn-sm" onClick={handleCopy} disabled={!canCopy}>
             {copied ? <Check size={12} /> : <Copy size={12} />}
             {copied ? '已复制' : '复制 JSON'}
           </button>
@@ -140,6 +144,9 @@ export function TopicInspector() {
 
       <div className="wb-topic-split">
         <div className="wb-topic-list" role="listbox" aria-label="ROS 话题列表">
+          {filteredTopics.length === 0 && (
+            <div className="wb-topic-notice">{topics.length ? '没有匹配的话题' : '等待网关公布 ROS 话题'}</div>
+          )}
           {filteredTopics.map((topic) => (
             <button
               key={topic.name}
@@ -148,6 +155,7 @@ export function TopicInspector() {
               aria-selected={selectedTopic === topic.name}
               className="wb-topic-row"
               data-selected={selectedTopic === topic.name}
+              title={topic.note ?? topic.name}
               onClick={() => setSelectedTopic(topic.name)}
             >
               <span
@@ -186,7 +194,7 @@ export function TopicInspector() {
           ))}
         </div>
 
-        <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 }}>
           <div
             style={{
               display: 'flex',
@@ -197,14 +205,17 @@ export function TopicInspector() {
               background: 'var(--color-panel-alt)',
             }}
           >
-            <span className="wb-mono" style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-accent)' }}>
+            <span className="wb-mono wb-topic-selected" title={selectedMeta?.messageType}>
               {selectedMeta ? `${selectedTopic} (${selectedMeta.messageType})` : '暂无可用话题'}
             </span>
             <span className="wb-hint">
-              {paused ? '已暂停刷新' : '标准 ROS 2 结构 · 大数组自动摘要'}
+              {paused ? '已暂停刷新' : '大数组自动摘要'}
             </span>
           </div>
-          <pre className="wb-topic-json">{formattedJson}</pre>
+          {notice && <div className="wb-topic-notice">{notice}</div>}
+          {messagePayload == null
+            ? !notice && <div className="wb-topic-notice">{selectedMeta ? '等待消息' : '选择一个话题查看消息'}</div>
+            : <pre className="wb-topic-json">{formattedJson}</pre>}
         </div>
       </div>
     </section>

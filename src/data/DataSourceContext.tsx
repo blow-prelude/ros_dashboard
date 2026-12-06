@@ -1,5 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { RobotDataSource } from '@/data/contracts';
+import { getManualGatewayConnectionError, getManualGatewayUrl } from '@/data/manualGateway';
 import { MockRobotDataSource } from '@/data/mockSource';
 import { LocalMapSource } from '@/data/maps/localMapSource';
 import { ConnectionTargetContext, DataSourceContext, LocalMapContext, type ConnectionTarget } from '@/data/useDataSource';
@@ -9,47 +10,75 @@ export interface DataSourceProviderProps {
   children: ReactNode;
 }
 
+interface ConnectionRequest { target: ConnectionTarget }
+
 export function DataSourceProvider({ source, children }: DataSourceProviderProps) {
-  const [target, setTarget] = useState<ConnectionTarget>('mock');
-  const [internalSource, setInternalSource] = useState<RobotDataSource | null>(null);
+  const [request, setRequest] = useState<ConnectionRequest>({ target: 'mock' });
+  const [current, setCurrent] = useState<{ request: ConnectionRequest; source: RobotDataSource } | null>(null);
+  const [connectionError, setConnectionError] = useState('');
+  const ownedSource = useRef<RobotDataSource>();
   const [localMaps] = useState(() => new LocalMapSource());
 
   useEffect(() => () => localMaps.dispose(), [localMaps]);
+  useEffect(() => () => {
+    ownedSource.current?.dispose();
+    ownedSource.current = undefined;
+  }, [source]);
+
+  const switchTarget = useCallback((target: ConnectionTarget) => {
+    setConnectionError('');
+    setRequest({ target });
+  }, []);
 
   useEffect(() => {
     if (source) return;
+    const { target } = request;
     let cancelled = false;
-    let owned: RobotDataSource | undefined;
+    const activate = (nextSource: RobotDataSource) => {
+      const previous = ownedSource.current;
+      ownedSource.current = nextSource;
+      setCurrent({ request, source: nextSource });
+      previous?.dispose();
+    };
 
     if (target === 'mock') {
-      owned = new MockRobotDataSource();
-      setInternalSource(owned);
+      activate(new MockRobotDataSource());
     } else {
+      const gateway = typeof target === 'object' ? target.gateway : undefined;
+      const blocked = gateway && getManualGatewayConnectionError(gateway, window.location.protocol);
+      if (blocked) {
+        setConnectionError(blocked);
+        return;
+      }
       void import('@/data/live/liveSource').then(({ LiveRobotDataSource }) => {
         if (cancelled) return;
-        const live = new LiveRobotDataSource({ profile: target });
-        owned = live;
+        const live = new LiveRobotDataSource(typeof target === 'object' ? {
+          profile: target.profile,
+          url: getManualGatewayUrl(target.gateway),
+          deviceName: target.gateway.name,
+          domainId: target.gateway.domainId,
+        } : { profile: target });
         const [device] = live.listDevices();
         if (device) live.connect(device.id);
-        setInternalSource(live);
-      }).catch((error: unknown) => {
-        if (cancelled) return;
-        console.error('只读数据源加载失败', error);
-        setTarget('mock');
+        activate(live);
+      }).catch(() => {
+        if (!cancelled) setConnectionError('无法加载只读数据源，请重试。');
       });
     }
 
-    return () => {
-      cancelled = true;
-      owned?.dispose();
-    };
-  }, [target, source]);
+    return () => { cancelled = true; };
+  }, [request, source]);
 
-  const activeSource = source ?? internalSource;
+  const activeSource = source ?? current?.source;
   if (!activeSource) return null;
 
   return (
-    <ConnectionTargetContext.Provider value={source ? null : setTarget}>
+    <ConnectionTargetContext.Provider value={source ? null : {
+      target: current?.request.target ?? 'mock',
+      switchTarget,
+      loading: !connectionError && request !== current?.request,
+      error: connectionError,
+    }}>
       <DataSourceContext.Provider value={activeSource}>
         <LocalMapContext.Provider value={localMaps}>{children}</LocalMapContext.Provider>
       </DataSourceContext.Provider>
