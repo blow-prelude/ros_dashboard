@@ -72,6 +72,10 @@ export function useTeleop(): UseTeleopReturn {
     [setTeleopEnabled, source],
   );
 
+  useEffect(() => useUiStore.subscribe((next, previous) => {
+    if (previous.teleopEnabled && !next.teleopEnabled) stopAll();
+  }), [stopAll]);
+
   // Immediately zero whenever disabled, disconnected, modal opens, or device switches
   useEffect(() => {
     if (!teleopEnabled || anyModalOpen || status !== 'connected') {

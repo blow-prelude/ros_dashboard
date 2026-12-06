@@ -3,14 +3,15 @@ import { GO2_SIM_DEVICE_ID, GO2_SIM_LIVE_CONFIG, GO2_SIM_SCENE, GO2_SIM_TOPICS, 
 import { A2W_LIVE_CONFIG, A2W_TOPICS } from '@/config/unitreeA2wConfig';
 import { NETWORK_VALIDATION } from '@/config/workbenchConfig';
 import type {
-  ConnectionStatus, DeviceProfile, HardwareMetrics, LiveProfileId, OccupancyGridData, PathData, PointCloudData, Pose2D,
-  RobotDataSource, SceneMarker, SceneSnapshot, TopicMeta, Twist2D,
+  ConnectionStatus, DeviceProfile, HardwareMetrics, LiveProfileId, MapPoseState, OccupancyGridData, PathData, PointCloudData,
+  Pose2D, Pose3D, RobotDataSource, RobotTelemetrySnapshot, SceneMarker, SceneSnapshot, TopicMeta, Twist2D,
 } from '@/data/contracts';
 import { FoxgloveClient, type FoxgloveChannel, type FoxgloveSocketFactory } from './foxgloveClient';
 import { loadMapAssets } from './mapAssetClient';
+import { loadPlannerParameters } from './plannerParamsClient';
 import {
   decodeAlignment, decodeClock, decodeLaserScan, decodeMarker, decodeOccupancyGrid, decodeOdometry, decodePath,
-  decodePointCloud, decodeSceneMarkers, decodeTf, stampNs, yawFromQuaternion, type CloudDecodeBuffers,
+  decodePointCloud, decodeSceneMarkers, decodeTf, decodeTwistStamped, stampNs, yawFromQuaternion, type CloudDecodeBuffers,
 } from './rosDecoders';
 import { summarizeRosMessage } from './rosSummary';
 import { TfBuffer } from './tfBuffer';
@@ -29,6 +30,7 @@ const MARKER_ARRAY_TYPE = 'visualization_msgs/msg/MarkerArray';
 const LASER_SCAN_TYPE = 'sensor_msgs/msg/LaserScan';
 const GRID_TYPE = 'nav_msgs/msg/OccupancyGrid';
 const ODOM_TYPE = 'nav_msgs/msg/Odometry';
+const VELOCITY_TYPE = 'geometry_msgs/msg/TwistStamped';
 const ALIGNMENT_TYPE = 'localizer_interfaces/msg/Alignment';
 const A2W_TOPIC_TYPES: Readonly<Record<string, string>> = {
   [TF]: TF_TYPE, [STATIC_TF]: TF_TYPE, [ALIGNMENT]: ALIGNMENT_TYPE,
@@ -37,6 +39,7 @@ const A2W_TOPIC_TYPES: Readonly<Record<string, string>> = {
   [A2W_TOPICS.pcdRos]: CLOUD_TYPE, [A2W_TOPICS.tomogramRos]: CLOUD_TYPE,
   [A2W_TOPICS.trajectory]: PATH_TYPE, [A2W_TOPICS.pct]: PATH_TYPE, [A2W_TOPICS.pctRaw]: PATH_TYPE,
   [A2W_TOPICS.scan]: MARKER_TYPE,
+  [A2W_TOPICS.velocity]: VELOCITY_TYPE,
 };
 const A2W_STATIC_TOPICS = new Set<string>([STATIC_TF, A2W_TOPICS.tomogramRos, A2W_TOPICS.pcdRos]);
 const GO2_SIM_STATIC_TOPICS = new Set<string>([GO2_SIM_TOPICS.tfStatic]);
@@ -53,6 +56,7 @@ const UNAVAILABLE: HardwareMetrics = {
 const INITIAL_POSE: Pose2D = { x: 0, y: 0, yawRad: 0, frameId: '' };
 const ZERO_TWIST: Twist2D = { vx: 0, vy: 0, wz: 0 };
 const EMPTY_PATH: PathData = { frameId: '', points: [] };
+const stopped = ({ vx, vy, wz }: Twist2D) => vx === 0 && vy === 0 && wz === 0;
 
 interface Received {
   now: number;
@@ -117,6 +121,7 @@ export class LiveRobotDataSource implements RobotDataSource {
   private readonly cloudBuffers = new Map<string, CloudDecodeBuffers>();
   private readonly statusSubscribers = new Set<(status: ConnectionStatus, device: DeviceProfile | null) => void>();
   private readonly poseSubscribers = new Set<(pose: Pose2D, twist: Twist2D) => void>();
+  private readonly telemetrySubscribers = new Set<(snapshot: RobotTelemetrySnapshot) => void>();
   private readonly topicSubscribers = new Map<string, Set<(payload: unknown) => void>>();
   private readonly topicListeners = new Set<() => void>();
   private readonly frames: TfBuffer;
@@ -143,6 +148,10 @@ export class LiveRobotDataSource implements RobotDataSource {
   private note: string;
   private pose = INITIAL_POSE;
   private twist = ZERO_TWIST;
+  private measuredVelocity: { twist: Twist2D; receivedAt: number; stamp: bigint } | undefined;
+  private telemetryTimer: ReturnType<typeof setInterval> | undefined;
+  private velocityDeadline: ReturnType<typeof setTimeout> | undefined;
+  private parameterSession = new AbortController();
   private localKey: string | undefined;
   private localExpiresAt = 0;
   private pathClearStamp = 0n;
@@ -195,6 +204,115 @@ export class LiveRobotDataSource implements RobotDataSource {
   getHardwareSnapshot() { return UNAVAILABLE; }
   getTopics() { return this.topics; }
   getLiveSceneEpoch() { return this.sceneEpoch; }
+
+  async queryParameters(serverId: 'pct' | 'scan', signal?: AbortSignal) {
+    if (!this.a2w || this.status !== 'connected') throw new Error('请先连接 A2W 网关');
+    const connection = this.parameterSession.signal;
+    const request = new AbortController();
+    const abort = () => request.abort();
+    const timeout = setTimeout(() => request.abort(new Error('查询 A2W 参数超时')), A2W_LIVE_CONFIG.plannerParamsTimeoutMs);
+    signal?.addEventListener('abort', abort, { once: true });
+    connection.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted || connection.aborted) abort();
+    try {
+      request.signal.throwIfAborted();
+      const result = await loadPlannerParameters(serverId, request.signal, this.options.fetcher ?? fetch);
+      request.signal.throwIfAborted();
+      return result;
+    } finally {
+      clearTimeout(timeout);
+      signal?.removeEventListener('abort', abort);
+      connection.removeEventListener('abort', abort);
+    }
+  }
+
+  getTelemetrySnapshot(): RobotTelemetrySnapshot {
+    if (!this.a2w || this.status !== 'connected') {
+      return {
+        velocity: { status: 'disconnected' },
+        mapPose: { status: 'unavailable', note: '等待 A2W 网关连接', fallbackPose: null },
+      };
+    }
+    const now = performance.now();
+    const sample = this.measuredVelocity;
+    return {
+      velocity: !sample ? { status: 'unpublished' }
+        : now - sample.receivedAt >= A2W_LIVE_CONFIG.velocityTimeoutMs ? { status: 'stale' }
+          : { status: 'active', frameId: 'base', twist: sample.twist },
+      mapPose: this.getMapPose(now),
+    };
+  }
+
+  subscribeTelemetry(cb: (snapshot: RobotTelemetrySnapshot) => void) {
+    this.telemetrySubscribers.add(cb);
+    cb(this.getTelemetrySnapshot());
+    this.syncTelemetryTimer();
+    this.syncTopics();
+    return () => {
+      this.telemetrySubscribers.delete(cb);
+      this.syncTelemetryTimer();
+      this.syncTopics();
+    };
+  }
+
+  private getMapPose(now: number): MapPoseState {
+    const aligned = this.isAligned(now);
+    const poseIn = (frameId: string, childFrameId: string): Pose3D | null => {
+      const transform = this.frames.getTransform(frameId, childFrameId, undefined, now, aligned);
+      if (!transform) return null;
+      const [x, y, z] = transform.translation;
+      return { x, y, z, yawRad: yawFromQuaternion(transform.rotation), frameId, childFrameId };
+    };
+    const mapPose = poseIn('map', 'base') ?? poseIn('map', 'body');
+    if (aligned && mapPose) return { status: 'ok', pose: mapPose };
+    const fallbackPose = poseIn('camera_init', 'base') ?? poseIn('camera_init', 'body');
+    if (!aligned) return { status: 'waiting_alignment', note: '等待重定位对齐', fallbackPose };
+    return {
+      status: 'unavailable',
+      note: this.frames.getKnownFrames().has('map') ? '地图位姿不可用' : 'map 未发布',
+      fallbackPose,
+    };
+  }
+
+  private syncTelemetryTimer() {
+    if (this.telemetrySubscribers.size === 0 || this.status !== 'connected' || !this.a2w) {
+      clearInterval(this.telemetryTimer);
+      this.telemetryTimer = undefined;
+      clearTimeout(this.velocityDeadline);
+      return;
+    }
+    this.telemetryTimer ??= setInterval(() => this.publishTelemetry(), A2W_LIVE_CONFIG.telemetryIntervalMs);
+    this.scheduleVelocityExpiry();
+  }
+
+  private scheduleVelocityExpiry() {
+    clearTimeout(this.velocityDeadline);
+    if (this.measuredVelocity) {
+      const remainingMs = this.measuredVelocity.receivedAt + A2W_LIVE_CONFIG.velocityTimeoutMs - performance.now();
+      if (remainingMs > 0) this.velocityDeadline = setTimeout(() => this.publishTelemetry(), Math.ceil(remainingMs));
+    }
+  }
+
+  private publishTelemetry() {
+    if (this.telemetrySubscribers.size === 0) return;
+    const snapshot = this.getTelemetrySnapshot();
+    for (const cb of this.telemetrySubscribers) cb(snapshot);
+  }
+
+  private ingestMeasuredVelocity(decoded: ReturnType<typeof decodeTwistStamped>, now: number) {
+    const stamp = stampNs(decoded.header.stamp);
+    if (decoded.header.frame_id !== 'base' || stamp <= 0n) throw new Error('速度反馈需要 base 坐标系和有效时间戳');
+    const previous = this.measuredVelocity;
+    if (previous?.stamp === stamp) return;
+    const { linear, angular } = decoded.twist;
+    const twist = { vx: linear.x, vy: linear.y, wz: angular.z };
+    this.measuredVelocity = { twist, stamp, receivedAt: now };
+    if (!this.telemetrySubscribers.size) return;
+    this.scheduleVelocityExpiry();
+    if (!previous || now - previous.receivedAt >= A2W_LIVE_CONFIG.velocityTimeoutMs || (stopped(twist) && !stopped(previous.twist))) {
+      this.publishTelemetry();
+    }
+  }
 
   connect(deviceId: string): boolean {
     if (deviceId !== this.device.id) return false;
@@ -381,6 +499,10 @@ export class LiveRobotDataSource implements RobotDataSource {
   private setStatus(status: ConnectionStatus, note: string) {
     this.status = status;
     this.note = note;
+    if (status === 'disconnected') this.parameterSession.abort();
+    else if (this.parameterSession.signal.aborted) this.parameterSession = new AbortController();
+    this.syncTelemetryTimer();
+    this.publishTelemetry();
     for (const listener of this.statusSubscribers) listener(status, this.getActiveDevice());
   }
 
@@ -425,6 +547,7 @@ export class LiveRobotDataSource implements RobotDataSource {
     if (this.a2w) {
       if (desired.has(A2W_TOPICS.scan)) desired.add(A2W_TOPICS.pct);
       desired.add(ALIGNMENT);
+      if (this.telemetrySubscribers.size > 0) desired.add(A2W_TOPICS.velocity);
     } else {
       desired.add(GO2_SIM_TOPICS.clock);
     }
@@ -607,6 +730,13 @@ export class LiveRobotDataSource implements RobotDataSource {
           if (decoded.updates.some(({ unsupported }) => unsupported)) note = '包含暂不支持显示的 Marker 类型';
           break;
         }
+        case VELOCITY_TYPE: {
+          const measurement = decodeTwistStamped(payload);
+          frameId = measurement.header.frame_id;
+          if (this.a2w && topic === A2W_TOPICS.velocity) this.ingestMeasuredVelocity(measurement, now);
+          summary = measurement;
+          break;
+        }
         case ODOM_TYPE: {
           const odom = decodeOdometry(payload);
           if (this.aheadOfSimulationClock(stampNs(odom.header.stamp))) return;
@@ -716,6 +846,11 @@ export class LiveRobotDataSource implements RobotDataSource {
   }
 
   private dropTopic(topic: string) {
+    if (topic === A2W_TOPICS.velocity && this.measuredVelocity) {
+      this.measuredVelocity = undefined;
+      clearTimeout(this.velocityDeadline);
+      this.publishTelemetry();
+    }
     const hadMessage = this.received.delete(topic);
     this.decoderErrors.delete(topic);
     delete this.paths[topic];
@@ -761,6 +896,8 @@ export class LiveRobotDataSource implements RobotDataSource {
     this.localExpiresAt = 0;
     this.pose = INITIAL_POSE;
     this.twist = ZERO_TWIST;
+    this.measuredVelocity = undefined;
+    clearTimeout(this.velocityDeadline);
     for (const cb of this.poseSubscribers) cb(this.pose, this.twist);
     for (const [topic, listeners] of this.topicSubscribers) {
       if (keepSamples.has(topic)) continue;

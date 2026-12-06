@@ -4,6 +4,10 @@ export const A2W_LIVE_CONFIG = {
   robotDomainId: 28,
   websocketPath: '/api/a2w/ws',
   websocketHandshakeMs: 7000,
+  plannerParamsPath: '/api/a2w/planner-params',
+  plannerParamsTimeoutMs: 4000,
+  telemetryIntervalMs: 100,
+  velocityTimeoutMs: 500,
   retryStartMs: 1000,
   retryMaxMs: 15_000,
   streamTimeoutMs: 2500,
@@ -44,6 +48,7 @@ export const A2W_TOPICS = {
   pct: '/pct_path',
   pctRaw: '/pct_path_raw',
   scan: '/local_planner/optimal_path',
+  velocity: '/a2/telemetry/velocity',
 } as const;
 
 export const A2W_TOPIC_CHOICES: Readonly<Record<string, readonly string[]>> = {

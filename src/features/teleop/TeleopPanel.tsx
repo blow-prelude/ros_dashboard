@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import * as Switch from '@radix-ui/react-switch';
-import { Ban, Keyboard, Settings, Shield, SlidersHorizontal, Square } from 'lucide-react';
+import { Ban, Keyboard, PanelLeftClose, Settings, Shield, SlidersHorizontal, Square } from 'lucide-react';
 import { useUiStore } from '@/app/uiStore';
 import { PHASE_NOTICES } from '@/config/workbenchConfig';
 import type { Pose2D, Twist2D } from '@/data/contracts';
@@ -8,6 +8,7 @@ import { useDataSource } from '@/data/useDataSource';
 import { useDeviceStatus } from '@/features/connection/useDeviceStatus';
 import { TELEOP_ACTION_SPECS } from '@/features/teleop/teleopConfig';
 import { useTeleop } from '@/features/teleop/useTeleop';
+import { A2wTelemetry } from './A2wTelemetry';
 import { radToDeg } from '@/features/viewport/rosMath';
 
 interface TeleopPanelProps {
@@ -19,15 +20,42 @@ export function TeleopPanel(props: TeleopPanelProps) {
   const source = useDataSource();
   const presetId = useUiStore((s) => s.presetId);
   const sceneView = useUiStore((s) => s.sceneView);
+  if (source.liveProfile === 'a2w') {
+    const telemetry = <A2wTelemetry />;
+    return props.embeddedInTab ? telemetry : (
+      <section className="wb-panel" aria-label="键盘遥控栏">
+        <div className="wb-panel-header">
+          <span className="wb-panel-title"><Keyboard size={16} />键盘遥控</span>
+          <CollapseTeleopButton />
+        </div>
+        {telemetry}
+      </section>
+    );
+  }
   if (source.mode === 'live' || presetId !== 'default' || sceneView === 'local_map') {
     return (
       <section className="wb-panel" aria-label="键盘遥控栏">
-        <div className="wb-panel-header"><span className="wb-panel-title">键盘遥控</span></div>
+        <div className="wb-panel-header">
+          <span className="wb-panel-title">键盘遥控</span>
+          {!props.embeddedInTab && <CollapseTeleopButton />}
+        </div>
         <div className="wb-panel-body"><p className="wb-hint">当前视图仅供查看，键盘遥控不可用。</p></div>
       </section>
     );
   }
   return <DemoTeleopPanel {...props} />;
+}
+
+function CollapseTeleopButton() {
+  const tier = useUiStore((state) => state.layoutTier);
+  const setDrawer = useUiStore((state) => state.setActiveDrawer);
+  const setOpen = useUiStore((state) => state.setTeleopPanelOpen);
+  return (
+    <button type="button" className="wb-icon-btn" aria-label="收起键盘遥控栏" title="收起键盘遥控栏"
+      onClick={() => tier === 'narrow' ? setDrawer('none') : setOpen(false)}>
+      <PanelLeftClose size={15} />
+    </button>
+  );
 }
 
 function DemoTeleopPanel({ embeddedInTab = false }: TeleopPanelProps) {
@@ -353,7 +381,10 @@ function DemoTeleopPanel({ embeddedInTab = false }: TeleopPanelProps) {
           <Keyboard size={16} color="var(--color-accent)" />
           键盘遥控
         </span>
-        {headerControls}
+        <div className="wb-panel-actions">
+          {headerControls}
+          <CollapseTeleopButton />
+        </div>
       </div>
       {body}
     </section>

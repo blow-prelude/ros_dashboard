@@ -9,12 +9,14 @@ import type {
   FixedFrameId,
   LayerConfig,
   ManualConnectionDraft,
+  PlannerParameterResult,
   Pose2D,
   TeleopSettings,
 } from '@/data/contracts';
 import { WAREHOUSE_BLUEPRINT } from '@/data/demoFixtures';
 import { DEFAULT_TELEOP_SETTINGS } from '@/features/teleop/teleopConfig';
 import type { PresetId } from '@/config/presetRegistry';
+import type { PlannerOverlayId, PlannerOverlayStatus, PlannerServerId } from '@/config/a2wPlannerConfig';
 import { DISPLAY_CONFIG_LIMITS, type AddableLayerKind } from '@/config/displayConfig';
 import {
   createSceneLayer, isFixedFrame, isLayerLabel, isLayerTopic, parseDisplayConfiguration,
@@ -30,6 +32,19 @@ export type LeftMergedTab = 'layers' | 'teleop';
 export type DrawerPanel = 'none' | 'teleop' | 'layers' | 'tasks';
 export type LayoutTier = 'wide' | 'laptop' | 'narrow';
 
+export interface PlannerInspectorState {
+  selected: boolean;
+  draw: boolean;
+  visible: Partial<Record<PlannerOverlayId, boolean>>;
+  result: PlannerParameterResult | null;
+  loading: boolean;
+  error: string;
+}
+
+const initialPlannerInspector: PlannerInspectorState = {
+  selected: false, draw: true, visible: {}, result: null, loading: false, error: '',
+};
+
 export function resolveLayoutTier(widthPx: number): LayoutTier {
   if (widthPx >= WORKBENCH_BREAKPOINTS.wideMinPx) return 'wide';
   if (widthPx >= WORKBENCH_BREAKPOINTS.laptopMinPx) return 'laptop';
@@ -40,6 +55,7 @@ export interface WorkbenchUiState {
   // Layout & panels
   layoutTier: LayoutTier;
   leftTab: LeftMergedTab;
+  teleopPanelOpen: boolean;
   taskPanelOpen: boolean;
   topicInspectorOpen: boolean;
   activeDrawer: DrawerPanel;
@@ -83,13 +99,19 @@ export interface WorkbenchUiState {
   mappingMode: '2d' | '3d';
   selectedSlamId: string;
   selectedPlannerId: string;
+  plannerInspector: Record<PlannerServerId, PlannerInspectorState>;
+  plannerOverlayStatuses: Partial<Record<PlannerOverlayId, PlannerOverlayStatus>>;
 
   // Actions
   syncLayoutTier: (widthPx: number) => void;
   setLeftTab: (tab: LeftMergedTab) => void;
+  setTeleopPanelOpen: (open: boolean) => void;
   setTaskPanelOpen: (open: boolean) => void;
   setTopicInspectorOpen: (open: boolean) => void;
   setActiveDrawer: (drawer: DrawerPanel) => void;
+  updatePlannerInspector: (id: PlannerServerId, update: Partial<PlannerInspectorState>) => void;
+  clearPlannerResults: () => void;
+  setPlannerOverlayStatuses: (statuses: WorkbenchUiState['plannerOverlayStatuses']) => void;
   setPipVideoOpen: (open: boolean) => void;
   setPipVideoPaused: (paused: boolean) => void;
   setPipVideoExpandedModal: (open: boolean) => void;
@@ -156,6 +178,7 @@ function defaultSelectedLayer(layers: LayerConfig[]): string {
 export const useUiStore = create<WorkbenchUiState>((set, get) => ({
   layoutTier: initialTier,
   leftTab: 'layers',
+  teleopPanelOpen: true,
   taskPanelOpen: initialTier === 'wide',
   topicInspectorOpen: false,
   activeDrawer: 'none',
@@ -193,6 +216,8 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
   mappingMode: '2d',
   selectedSlamId: MAPPING_MODE_CATALOG['2d'].slamAlgorithms[0].id,
   selectedPlannerId: MAPPING_MODE_CATALOG['2d'].navPlanners[0].id,
+  plannerInspector: { pct: initialPlannerInspector, scan: initialPlannerInspector },
+  plannerOverlayStatuses: {},
 
   syncLayoutTier: (widthPx) => {
     const nextTier = resolveLayoutTier(widthPx);
@@ -203,13 +228,29 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
       taskPanelOpen: nextTier === 'wide',
       pipVideoOpen: nextTier === 'wide',
       activeDrawer: 'none',
+      teleopEnabled: false,
     });
   },
 
-  setLeftTab: (leftTab) => set({ leftTab }),
+  setLeftTab: (leftTab) => set((s) => ({ leftTab, teleopEnabled: leftTab === 'teleop' && s.teleopEnabled })),
+  setTeleopPanelOpen: (teleopPanelOpen) => set((s) => ({ teleopPanelOpen, teleopEnabled: teleopPanelOpen && s.teleopEnabled })),
   setTaskPanelOpen: (taskPanelOpen) => set({ taskPanelOpen }),
   setTopicInspectorOpen: (topicInspectorOpen) => set({ topicInspectorOpen }),
-  setActiveDrawer: (activeDrawer) => set({ activeDrawer }),
+  setActiveDrawer: (activeDrawer) => set((s) => ({
+    activeDrawer,
+    teleopEnabled: s.teleopEnabled && (s.activeDrawer !== 'teleop' || activeDrawer === 'teleop'),
+  })),
+  updatePlannerInspector: (id, update) => set(({ plannerInspector }) => ({
+    plannerInspector: { ...plannerInspector, [id]: { ...plannerInspector[id], ...update } },
+  })),
+  clearPlannerResults: () => set(({ plannerInspector }) => ({
+    plannerInspector: {
+      pct: { ...plannerInspector.pct, result: null, loading: false, error: '' },
+      scan: { ...plannerInspector.scan, result: null, loading: false, error: '' },
+    },
+    plannerOverlayStatuses: {},
+  })),
+  setPlannerOverlayStatuses: (plannerOverlayStatuses) => set({ plannerOverlayStatuses }),
   setPipVideoOpen: (pipVideoOpen) => set({ pipVideoOpen }),
   setPipVideoPaused: (pipVideoPaused) => set({ pipVideoPaused }),
   setPipVideoExpandedModal: (pipVideoExpandedModal) => set({ pipVideoExpandedModal }),

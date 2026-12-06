@@ -5,6 +5,7 @@ import type {
   HardwareMetrics,
   Pose2D,
   RobotDataSource,
+  RobotTelemetrySnapshot,
   Ros2OdometryMessage,
   SceneSnapshot,
   TopicMeta,
@@ -156,6 +157,26 @@ export class MockRobotDataSource implements RobotDataSource {
 
   getCurrentTwist(): Twist2D {
     return { ...this.twist };
+  }
+
+  getTelemetrySnapshot(): RobotTelemetrySnapshot {
+    if (this.status !== 'connected') {
+      return {
+        velocity: { status: 'disconnected' },
+        mapPose: { status: 'unavailable', note: '演示设备未连接', fallbackPose: null },
+      };
+    }
+    return {
+      velocity: { status: 'demo', frameId: 'base_link', twist: this.getCurrentTwist() },
+      mapPose: { status: 'ok', pose: { ...this.getCurrentPose(), z: 0, childFrameId: 'base_link' } },
+    };
+  }
+
+  subscribeTelemetry(cb: (snapshot: RobotTelemetrySnapshot) => void): () => void {
+    const emit = () => cb(this.getTelemetrySnapshot());
+    const removePose = this.subscribePose(emit);
+    const removeStatus = this.subscribeStatus(emit);
+    return () => { removePose(); removeStatus(); };
   }
 
   getHardwareSnapshot(): HardwareMetrics {

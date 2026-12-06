@@ -67,6 +67,32 @@ export interface Twist2D {
   wz: number;
 }
 
+export type RosParamScalar = boolean | number | string;
+export type RosParamMap = Readonly<Partial<Record<string, RosParamScalar>>>;
+
+export interface PlannerParameterResult {
+  values: RosParamMap;
+  unavailableNodes: Readonly<Record<string, 'not_ready' | 'timeout' | 'error'>>;
+}
+
+export interface Pose3D extends Pose2D {
+  z: number;
+  childFrameId: string;
+}
+
+export type MapPoseState =
+  | { status: 'ok'; pose: Pose3D }
+  | { status: 'waiting_alignment' | 'unavailable'; note: string; fallbackPose: Pose3D | null };
+
+export type VelocityState =
+  | { status: 'active' | 'demo'; twist: Twist2D; frameId: string }
+  | { status: 'stale' | 'unpublished' | 'disconnected' };
+
+export interface RobotTelemetrySnapshot {
+  velocity: VelocityState;
+  mapPose: MapPoseState;
+}
+
 export interface Transform3D {
   translation: readonly [number, number, number];
   rotation: Quaternion;
@@ -336,6 +362,9 @@ export interface RobotDataSource {
   subscribeTopics?(notify: () => void): () => void;
   getConnectionMessage?(): string;
   reloadMap?(): void;
+  queryParameters?(serverId: 'pct' | 'scan', signal?: AbortSignal): Promise<PlannerParameterResult>;
+  getTelemetrySnapshot(): RobotTelemetrySnapshot;
+  subscribeTelemetry(cb: (snapshot: RobotTelemetrySnapshot) => void): () => void;
 
   subscribeStatus(cb: (status: ConnectionStatus, device: DeviceProfile | null) => void): () => void;
   subscribeHardware(cb: (metrics: HardwareMetrics) => void): () => void;

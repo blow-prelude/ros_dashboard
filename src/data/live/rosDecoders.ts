@@ -83,6 +83,17 @@ export function decodeOdometry(payload: Uint8Array): Ros2OdometryMessage {
   return { header, child_frame_id, pose: { pose: { position, orientation }, covariance }, twist: { twist: { linear, angular }, covariance } };
 }
 
+export function decodeTwistStamped(payload: Uint8Array) {
+  const reader = new CdrReader(payload);
+  const header = reader.header(MAX_TF_FRAME_ID_BYTES + 1);
+  const linear = vector(reader);
+  const angular = vector(reader);
+  if (!header.frame_id || !linear.every(Number.isFinite) || !angular.every(Number.isFinite) || reader.remaining > 7) {
+    throw new Error('速度反馈消息无效');
+  }
+  return { header, twist: { linear: xyz(linear), angular: xyz(angular) } };
+}
+
 interface CloudField { name: string; offset: number; datatype: number; count: number }
 
 function readField(view: DataView, datatype: number, offset: number, little: boolean): number {

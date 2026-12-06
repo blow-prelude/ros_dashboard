@@ -34,6 +34,15 @@ https://{$A2W_SITE} {
 			header_up -Authorization
 			header_up -Cookie
 		}
+
+		@planner_params {
+			method GET
+			path /api/a2w/planner-params/pct /api/a2w/planner-params/scan
+		}
+		reverse_proxy @planner_params 127.0.0.1:8768 {
+			header_up -Authorization
+			header_up -Cookie
+		}
 		respond /api/a2w/* 404
 
 		root * {$A2W_WEB_ROOT}

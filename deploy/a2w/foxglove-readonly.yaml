@@ -28,3 +28,4 @@
       - "^/tomogram$"
       - "^/localizer/map_cloud$"
       - "^/localizer/alignment$"
+      - "^/a2/telemetry/velocity$"

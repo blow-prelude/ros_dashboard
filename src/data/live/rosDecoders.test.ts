@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeMarker, decodePath, decodePointCloud, decodeTf } from './rosDecoders';
+import { decodeMarker, decodePath, decodePointCloud, decodeTf, decodeTwistStamped } from './rosDecoders';
 
 class Fixture {
   readonly buffer = new ArrayBuffer(4096);
@@ -29,6 +29,20 @@ class Fixture {
 }
 
 describe('A2W ROS 2 CDR', () => {
+  it('decodes the actual velocity frame and rejects incomplete or non-finite samples', () => {
+    const msg = new Fixture();
+    msg.header('base');
+    msg.vec(0.42, -0.11, 0);
+    msg.vec(0, 0, 0.6);
+    expect(decodeTwistStamped(msg.done())).toEqual({
+      header: { frame_id: 'base', stamp: { sec: 2, nanosec: 3 } },
+      twist: { linear: { x: 0.42, y: -0.11, z: 0 }, angular: { x: 0, y: 0, z: 0.6 } },
+    });
+    expect(() => decodeTwistStamped(msg.done().subarray(0, -1))).toThrow();
+    new DataView(msg.buffer).setFloat64(msg.done().byteLength - 8, Infinity, true);
+    expect(() => decodeTwistStamped(msg.done())).toThrow();
+  });
+
   it('reads row padding and field endianness, filtering invalid points', () => {
     const msg = new Fixture();
     msg.header('camera_init');

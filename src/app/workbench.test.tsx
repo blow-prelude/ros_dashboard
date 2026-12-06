@@ -1,10 +1,10 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { useUiStore } from '@/app/uiStore';
 import { MockRobotDataSource } from '@/data/mockSource';
-import type { RobotDataSource } from '@/data/contracts';
+import type { PlannerParameterResult, RobotDataSource, TopicMeta } from '@/data/contracts';
 import { DEFAULT_TELEOP_SETTINGS } from '@/features/teleop/teleopConfig';
 import { createDefaultLayers } from '@/features/layers/layerConfig';
 
@@ -15,6 +15,9 @@ describe('Workbench Phase 1 integration', () => {
     useUiStore.setState({
       layoutTier: 'wide',
       taskPanelOpen: true,
+      teleopPanelOpen: true,
+      activeDrawer: 'none',
+      leftTab: 'layers',
       pipVideoOpen: true,
       topicInspectorOpen: false,
       connectionModalOpen: false,
@@ -27,7 +30,103 @@ describe('Workbench Phase 1 integration', () => {
       presetId: 'default',
       layers: createDefaultLayers(),
       fixedFrame: 'map',
+      plannerInspector: useUiStore.getInitialState().plannerInspector,
     });
+  });
+
+  it('closes and stops the wide demo teleop before it can be reopened', async () => {
+    const user = userEvent.setup();
+    const source = new MockRobotDataSource('rover-01');
+    render(<App dataSource={source} />);
+    await user.click(screen.getByRole('switch', { name: '启用键盘遥控总开关' }));
+    fireEvent.keyDown(window, { key: 'i' });
+    expect(source.getCurrentTwist().vx).toBeGreaterThan(0);
+    await user.click(screen.getByRole('button', { name: '收起键盘遥控栏' }));
+    expect(source.getCurrentTwist()).toEqual({ vx: 0, vy: 0, wz: 0 });
+    expect(useUiStore.getState().teleopEnabled).toBe(false);
+    await user.click(screen.getByRole('button', { name: '展开键盘遥控栏' }));
+    expect(screen.getByRole('switch', { name: '启用键盘遥控总开关' })).not.toBeChecked();
+    source.dispose();
+  });
+
+  it('queries SCAN once when selected and refreshes only on request', async () => {
+    const user = userEvent.setup();
+    const queryParameters = vi.fn().mockResolvedValue({
+      values: { '/scan_planner_node.grid_map.double_cylinder_radius': 0.22 }, unavailableNodes: {},
+    });
+    const source = Object.assign<RobotDataSource, Partial<RobotDataSource>>(new MockRobotDataSource('rover-01'), {
+      mode: 'live', liveProfile: 'a2w', queryParameters,
+    });
+    useUiStore.getState().setPresetId('a2w_navigation');
+    render(<App dataSource={source} />);
+
+    await user.selectOptions(screen.getByLabelText('Controller Server'), 'scan');
+    await waitFor(() => expect(queryParameters).toHaveBeenCalledTimes(1));
+    expect(queryParameters).toHaveBeenCalledWith('scan', expect.any(AbortSignal));
+    expect(await screen.findByText('0.22')).toBeInTheDocument();
+    await user.click(screen.getByRole('switch', { name: '绘制 SCAN Planner' }));
+    expect(queryParameters).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole('button', { name: '刷新 SCAN Planner 参数' }));
+    expect(queryParameters).toHaveBeenCalledTimes(2);
+    source.dispose();
+  });
+
+  it('shows the A2W global path as pending after receiving an empty path message', () => {
+    const topics: TopicMeta[] = [{ name: '/pct_path', messageType: 'nav_msgs/msg/Path', hz: 0, status: 'active' }];
+    const source = Object.assign<RobotDataSource, Partial<RobotDataSource>>(new MockRobotDataSource('rover-01'), {
+      mode: 'live', liveProfile: 'a2w', getTopics: () => topics,
+    });
+    useUiStore.getState().setPresetId('a2w_navigation');
+    render(<App dataSource={source} />);
+    expect(screen.getByText(/全局路径 等待数据/)).toBeInTheDocument();
+    source.dispose();
+  });
+
+  it('drops a planner response that arrives after the gateway disconnects', async () => {
+    const user = userEvent.setup();
+    let resolve!: (value: PlannerParameterResult) => void;
+    const result = new Promise<PlannerParameterResult>((done) => { resolve = done; });
+    const queryParameters = vi.fn(() => result);
+    const source = Object.assign<RobotDataSource, Partial<RobotDataSource>>(new MockRobotDataSource('rover-01'), {
+      mode: 'live', liveProfile: 'a2w', queryParameters,
+    });
+    useUiStore.getState().setPresetId('a2w_navigation');
+    render(<App dataSource={source} />);
+    await user.selectOptions(screen.getByLabelText('Controller Server'), 'scan');
+    act(() => source.disconnect());
+    await act(async () => resolve({
+      values: { '/scan_planner_node.grid_map.double_cylinder_radius': 0.22 }, unavailableNodes: {},
+    }));
+    expect(useUiStore.getState().plannerInspector.scan.result).toBeNull();
+    expect(screen.queryByText('0.22')).not.toBeInTheDocument();
+    source.dispose();
+  });
+
+  it('stops teleop when switching laptop tabs or dismissing the narrow drawer', async () => {
+    const user = userEvent.setup();
+    const source = new MockRobotDataSource('rover-01');
+    const resize = (width: number) => act(() => {
+      window.innerWidth = width;
+      window.dispatchEvent(new Event('resize'));
+    });
+    render(<App dataSource={source} />);
+    resize(1440);
+    await user.click(screen.getByRole('tab', { name: '键盘遥控' }));
+    await user.click(screen.getByRole('switch', { name: '启用键盘遥控总开关' }));
+    fireEvent.keyDown(window, { key: 'i' });
+    expect(source.getCurrentTwist().vx).toBeGreaterThan(0);
+    await user.click(screen.getByRole('tab', { name: '显示图层' }));
+    expect(source.getCurrentTwist().vx).toBe(0);
+    expect(useUiStore.getState().teleopEnabled).toBe(false);
+    resize(1100);
+    await user.click(screen.getByRole('button', { name: /^遥控$/ }));
+    await user.click(screen.getByRole('switch', { name: '启用键盘遥控总开关' }));
+    fireEvent.keyDown(window, { key: 'i' });
+    expect(source.getCurrentTwist().vx).toBeGreaterThan(0);
+    await user.keyboard('{Escape}');
+    expect(source.getCurrentTwist().vx).toBe(0);
+    expect(useUiStore.getState().teleopEnabled).toBe(false);
+    source.dispose();
   });
 
   it('keeps the disabled map save in the scene menu and separates PiP from image projection', async () => {

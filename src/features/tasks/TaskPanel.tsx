@@ -12,13 +12,18 @@ import {
 } from 'lucide-react';
 import { useUiStore } from '@/app/uiStore';
 import { MAPPING_MODE_CATALOG, PHASE_NOTICES } from '@/config/workbenchConfig';
+import { WORKBENCH_PRESETS } from '@/config/presetRegistry';
 import { useDataSource } from '@/data/useDataSource';
 import { useDeviceStatus } from '@/features/connection/useDeviceStatus';
 import { degToRad, radToDeg } from '@/features/viewport/rosMath';
+import { A2wTaskPanel, type PlannerInspectorActions } from './A2wTaskPanel';
 
-export function TaskPanel() {
+export function TaskPanel(actions: PlannerInspectorActions) {
   const source = useDataSource();
   const presetId = useUiStore((s) => s.presetId);
+  if (source.liveProfile === 'a2w' && WORKBENCH_PRESETS[presetId].liveProfile === 'a2w') {
+    return <A2wTaskPanel {...actions} />;
+  }
   if (source.mode === 'live' || presetId !== 'default') return <ReadOnlyTaskPanel />;
   return <DemoTaskPanel />;
 }

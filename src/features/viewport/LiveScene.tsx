@@ -10,6 +10,7 @@ import { LivePath } from './renderers/LivePath';
 import { LiveTf } from './renderers/LiveTf';
 import { LiveMarkers } from './renderers/LiveMarkers';
 import { LiveOccupancyGrid } from './renderers/LiveOccupancyGrid';
+import { LivePlannerOverlays } from './renderers/LivePlannerOverlays';
 
 interface LiveSceneProps {
   profileId: LiveProfileId;
@@ -37,6 +38,8 @@ export function LiveScene({ profileId, active, connectedProfile }: LiveSceneProp
     <group visible={active}>
       <gridHelper args={[config.gridSize, config.gridDivisions, SCENE_THEME.gridMajor, SCENE_THEME.gridMinor]}
         position={[0, 0, config.gridOffset]} rotation={[Math.PI / 2, 0, 0]} />
+      {profileId === 'a2w' && active && connectedProfile && source.liveProfile === 'a2w'
+        && <LivePlannerOverlays scene={scene} fixedFrame={fixedFrame} resolve={resolve} />}
       {layers.filter((layer) => layer.visible).map((layer) => {
         const props = { scene, fixedFrame, resolve };
         switch (layer.kind) {

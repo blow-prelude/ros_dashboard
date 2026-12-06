@@ -247,7 +247,8 @@
   box-shadow: -8px 0 28px rgba(0, 0, 0, 0.45);
 }
 
-.wb-task-rail {
+.wb-task-rail,
+.wb-teleop-rail {
   width: var(--task-rail-width);
   flex-shrink: 0;
   display: flex;
@@ -262,7 +263,8 @@
   color: var(--color-secondary);
 }
 
-.wb-task-rail:hover {
+.wb-task-rail:hover,
+.wb-teleop-rail:hover {
   border-color: var(--color-border-hi);
   color: var(--color-accent);
 }
@@ -311,6 +313,72 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.wb-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-planner-card,
+.wb-planner-options,
+.wb-planner-navigation {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+
+.wb-planner-card {
+  flex-shrink: 0;
+}
+
+.wb-planner-card .wb-select {
+  min-width: 0;
+  width: 100%;
+}
+
+.wb-planner-option {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.wb-planner-option .wb-hint {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.wb-planner-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.wb-planner-values summary {
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.wb-planner-values dl {
+  margin: 5px 0 0;
+}
+
+.wb-planner-value {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  gap: 6px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--color-border);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.wb-planner-value dd {
+  margin: 0;
+  text-align: right;
 }
 
 /* ---------- Buttons, Badges, Inputs, Switches ---------- */
@@ -803,6 +871,14 @@
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 6px;
+}
+
+.wb-map-pose-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.wb-measured-velocity-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .wb-pose-cell {

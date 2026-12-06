@@ -183,6 +183,122 @@ class RosFrame {
   done() { return this.buffer.slice(0, 13 + this.offset); }
 }
 
+it('subscribes to actual A2W feedback on demand and clears the last value on silence', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  const socket = new ReplaySocket();
+  const source = new LiveRobotDataSource({ socketFactory: () => socket });
+  try {
+    source.connect('unitree-a2w');
+    socket.announce([{ id: 70, topic: '/a2/telemetry/velocity', schemaName: 'geometry_msgs/msg/TwistStamped', encoding: 'cdr' }]);
+    expect(socket.subscriptions()).toEqual([]);
+    const onTelemetry = vi.fn();
+    const stop = source.subscribeTelemetry(onTelemetry);
+    const [sub] = socket.subscriptions();
+    expect(sub.channelId).toBe(70);
+    const frame = new RosFrame(sub.id);
+    frame.header('base', 10);
+    for (const value of [0.2, -0.1, 0, 0, 0, 0.3]) frame.f64(value);
+    socket.server(frame.done());
+    expect(onTelemetry).toHaveBeenLastCalledWith(expect.objectContaining({
+      velocity: { status: 'active', frameId: 'base', twist: { vx: 0.2, vy: -0.1, wz: 0.3 } },
+    }));
+    vi.advanceTimersByTime(500);
+    expect(onTelemetry).toHaveBeenLastCalledWith(expect.objectContaining({ velocity: { status: 'stale' } }));
+    stop();
+    expect(socket.sent.at(-1)).toEqual({ op: 'unsubscribe', subscriptionIds: [sub.id] });
+  } finally {
+    source.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it('applies the original velocity deadline on reopening a panel while the inspector retains the stream', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  const socket = new ReplaySocket();
+  const source = new LiveRobotDataSource({ socketFactory: () => socket });
+  try {
+    source.connect('unitree-a2w');
+    socket.announce([{ id: 70, topic: '/a2/telemetry/velocity', schemaName: 'geometry_msgs/msg/TwistStamped', encoding: 'cdr' }]);
+    source.subscribeTopicMessage('/a2/telemetry/velocity', () => {});
+    const closePanel = source.subscribeTelemetry(() => {});
+    const frame = new RosFrame(socket.subscriptions()[0].id);
+    frame.header('base', 10);
+    for (const value of [0.2, 0, 0, 0, 0, 0]) frame.f64(value);
+    socket.server(frame.done());
+    closePanel();
+    vi.advanceTimersByTime(490);
+    const onTelemetry = vi.fn();
+    source.subscribeTelemetry(onTelemetry);
+    expect(onTelemetry).toHaveBeenLastCalledWith(expect.objectContaining({
+      velocity: expect.objectContaining({ status: 'active' }),
+    }));
+    vi.advanceTimersByTime(10);
+    expect(onTelemetry).toHaveBeenLastCalledWith(expect.objectContaining({ velocity: { status: 'stale' } }));
+  } finally {
+    source.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it('uses the static map alignment inverse and expires the pose without new TF frames', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  const socket = new ReplaySocket();
+  const source = new LiveRobotDataSource({ socketFactory: () => socket });
+  try {
+    source.connect('unitree-a2w');
+    socket.announce([
+      { id: 71, topic: '/tf_static', schemaName: 'tf2_msgs/msg/TFMessage', encoding: 'cdr' },
+      { id: 72, topic: '/tf', schemaName: 'tf2_msgs/msg/TFMessage', encoding: 'cdr' },
+    ]);
+    const sendTf = (channelId: number, parent: string, child: string, x: number) => {
+      const sub = socket.subscriptions().find((item) => item.channelId === channelId)!;
+      const frame = new RosFrame(sub.id);
+      frame.u32(1); frame.header(parent, 10); frame.string(child); frame.pose(x, 0, 0);
+      socket.server(frame.done());
+    };
+    const onTelemetry = vi.fn();
+    source.subscribeTelemetry(onTelemetry);
+    sendTf(71, 'camera_init', 'map', 1);
+    sendTf(71, 'body', 'base', -0.3);
+    sendTf(72, 'camera_init', 'body', 5);
+    vi.advanceTimersByTime(100);
+    expect(onTelemetry).toHaveBeenLastCalledWith(expect.objectContaining({
+      mapPose: { status: 'ok', pose: { frameId: 'map', childFrameId: 'base', x: 3.7, y: 0, z: 0, yawRad: 0 } },
+    }));
+    vi.advanceTimersByTime(1000);
+    expect(onTelemetry).toHaveBeenLastCalledWith(expect.objectContaining({
+      mapPose: expect.objectContaining({ status: 'unavailable', fallbackPose: null }),
+    }));
+  } finally {
+    source.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it('uses the independent A2W parameter endpoint and cancels a pending request on disconnect', async () => {
+  const socket = new ReplaySocket();
+  const key = '/scan_planner_node.grid_map.double_cylinder_radius';
+  const fetcher = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ values: { [key]: 0.22 }, unavailableNodes: {} }), {
+      headers: { 'content-type': 'application/json' },
+    }))
+    .mockImplementationOnce((_url, options) => new Promise((_resolve, reject) => {
+      options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true });
+    }));
+  const source = new LiveRobotDataSource({ socketFactory: () => socket, fetcher });
+  try {
+    source.connect('unitree-a2w');
+    socket.announce();
+    expect(await source.queryParameters('scan')).toEqual({ values: { [key]: 0.22 }, unavailableNodes: {} });
+    expect(fetcher).toHaveBeenCalledWith('/api/a2w/planner-params/scan', expect.objectContaining({ credentials: 'same-origin' }));
+    const pending = source.queryParameters('pct');
+    source.disconnect();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  } finally {
+    source.dispose();
+  }
+});
+
 function simulationReplay() {
   const socket = new ReplaySocket();
   const factory = vi.fn(() => socket);

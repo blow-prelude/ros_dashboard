@@ -9,6 +9,15 @@ const identity: Transform3D = {
 
 type TransformLookup = NonNullable<RobotDataSource['getLiveTransform']>;
 
+export function sameTransform(left?: Transform3D, right?: Transform3D): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  const a = left.rotation;
+  const b = right.rotation;
+  return a.x === b.x && a.y === b.y && a.z === b.z && a.w === b.w
+    && left.translation.every((value, i) => value === right.translation[i]);
+}
+
 interface CloudFrames {
   worldFrame: string;
   movingFrames: readonly string[];

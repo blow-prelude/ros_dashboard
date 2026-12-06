@@ -6,20 +6,12 @@ import { A2W_SCENE } from '@/config/a2wViewportConfig';
 import { SCENE_THEME } from '@/config/themeConfig';
 import { LAYER_Z_OFFSETS } from '@/config/workbenchConfig';
 import type { PathData, PathLayerConfig, RobotDataSource, SceneSnapshot, Transform3D } from '@/data/contracts';
-import { writeScenePath } from '../liveSceneMath';
+import { sameTransform, writeScenePath } from '../liveSceneMath';
 
 const unitY = new THREE.Vector3(0, 1, 0);
 const nativeTransform: Transform3D = {
   translation: [0, 0, 0], rotation: { x: 0, y: 0, z: 0, w: 1 },
 };
-
-function transformMatches(left: Transform3D, right?: Transform3D): boolean {
-  if (!right) return false;
-  const a = left.rotation;
-  const b = right.rotation;
-  return a.x === b.x && a.y === b.y && a.z === b.z && a.w === b.w
-    && left.translation.every((value, i) => value === right.translation[i]);
-}
 
 function createLineBatch() {
   const line = new LineSegments2(new LineSegmentsGeometry(), new LineMaterial({ alphaToCoverage: true }));
@@ -128,7 +120,7 @@ export function LivePath({ layer, scene, fixedFrame, resolve }: LivePathProps) {
     line.visible = true;
     line.material.resolution.set(width, height);
     const previous = last.current;
-    if (previous?.frame === frame && previous.layer === layer && transformMatches(lookup, previous.transform)) {
+    if (previous?.frame === frame && previous.layer === layer && sameTransform(lookup, previous.transform)) {
       return;
     }
     last.current = { frame, transform: lookup, layer };

@@ -1,7 +1,8 @@
 import { useDataSource } from '@/data/useDataSource';
 import { useEffect } from 'react';
-import { ChevronLeft, Map as MapIcon, MapPin, Play } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Keyboard, Map as MapIcon, MapPin, Play } from 'lucide-react';
 import { useUiStore } from '@/app/uiStore';
+import { usePlannerInspector } from '@/app/usePlannerInspector';
 import { PHASE_NOTICES } from '@/config/workbenchConfig';
 import { LIVE_PROFILES, matchesLivePreset, WORKBENCH_PRESETS } from '@/config/presetRegistry';
 import { LOCAL_MAP_FRAME } from '@/config/mapImportConfig';
@@ -17,6 +18,7 @@ import { TaskPanel } from '@/features/tasks/TaskPanel';
 
 export function AppShell() {
   const source = useDataSource();
+  const plannerActions = usePlannerInspector(source);
   const isLive = source.mode === 'live';
   const layers = useUiStore((s) => s.layers);
   const presetProfile = useUiStore((s) => WORKBENCH_PRESETS[s.presetId].liveProfile);
@@ -30,6 +32,7 @@ export function AppShell() {
   }, [source, layers, presetProfile]);
   const layoutTier = useUiStore((s) => s.layoutTier);
   const leftTab = useUiStore((s) => s.leftTab);
+  const teleopPanelOpen = useUiStore((s) => s.teleopPanelOpen);
   const taskPanelOpen = useUiStore((s) => s.taskPanelOpen);
   const activeDrawer = useUiStore((s) => s.activeDrawer);
   const fixedFrame = useUiStore((s) => s.fixedFrame);
@@ -37,6 +40,7 @@ export function AppShell() {
 
   const syncLayoutTier = useUiStore((s) => s.syncLayoutTier);
   const setLeftTab = useUiStore((s) => s.setLeftTab);
+  const setTeleopPanelOpen = useUiStore((s) => s.setTeleopPanelOpen);
   const setTaskPanelOpen = useUiStore((s) => s.setTaskPanelOpen);
   const setActiveDrawer = useUiStore((s) => s.setActiveDrawer);
 
@@ -71,9 +75,16 @@ export function AppShell() {
         {/* Wide (>=1680px): Dual left columns (Teleop + Layers) */}
         {layoutTier === 'wide' && (
           <>
-            <div className="wb-col-teleop">
-              <TeleopPanel />
-            </div>
+            {teleopPanelOpen ? (
+              <div className="wb-col-teleop"><TeleopPanel /></div>
+            ) : (
+              <button type="button" className="wb-teleop-rail" aria-label="展开键盘遥控栏"
+                onClick={() => setTeleopPanelOpen(true)}>
+                <ChevronRight size={16} color="var(--color-accent)" />
+                <span className="wb-task-rail-label">键盘遥控</span>
+                <Keyboard size={15} />
+              </button>
+            )}
             <div className="wb-col-layers">
               <LayerPanel />
             </div>
@@ -124,7 +135,7 @@ export function AppShell() {
         {layoutTier === 'wide' &&
           (taskPanelOpen ? (
             <div className="wb-col-task">
-              <TaskPanel />
+              <TaskPanel {...plannerActions} />
             </div>
           ) : (
             <button
@@ -144,7 +155,7 @@ export function AppShell() {
         {layoutTier === 'laptop' &&
           (taskPanelOpen ? (
             <div className="wb-col-task-overlay">
-              <TaskPanel />
+              <TaskPanel {...plannerActions} />
             </div>
           ) : (
             <button
@@ -177,7 +188,7 @@ export function AppShell() {
             >
               {activeDrawer === 'teleop' && <TeleopPanel />}
               {activeDrawer === 'layers' && <LayerPanel />}
-              {activeDrawer === 'tasks' && <TaskPanel />}
+              {activeDrawer === 'tasks' && <TaskPanel {...plannerActions} />}
             </div>
           </>
         )}

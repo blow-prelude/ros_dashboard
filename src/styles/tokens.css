@@ -44,6 +44,17 @@
   --color-ros-traversability-high: #fa7724;
   --color-ros-global-path: #e66b35;
   --color-ros-local-path: #22b58b;
+  --color-ros-scan-collision: #fb8c74;
+  --color-ros-scan-self-filter: #59e2cc;
+  --color-ros-scan-arrival: #f1bd53;
+  --color-ros-scan-parking: #ed7dcb;
+  --color-ros-scan-slowdown: #8fc5ff;
+  --color-ros-scan-traversable: #aadd71;
+  --color-ros-scan-sliding: #8ea8c0;
+  --color-ros-pct-arrival: #f9a872;
+  --color-ros-pct-alignment: #c3a8ff;
+  --color-ros-pct-route-drop: #9bbdef;
+  --color-ros-planner-disabled: #89949f;
   --color-ros-cost-low: #8bb1db;
   --color-ros-cost-high: #2f527c;
   --color-ros-axis-x: #e67e7e;
