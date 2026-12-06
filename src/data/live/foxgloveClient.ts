@@ -23,8 +23,17 @@ interface Events {
   closed(reason: string, retry: boolean): void;
   catalog(channels: readonly FoxgloveChannel[]): void;
   message(channel: FoxgloveChannel, data: Uint8Array, timestamp: bigint): void;
+  oversizedFrame?(channel: FoxgloveChannel, maxBytes: number): void;
   report?(reason: string): void;
 }
+
+interface FoxgloveOptions {
+  gatewayName: string;
+  handshakeMs: number;
+  acceptsChannel?: (channel: FoxgloveChannel) => boolean;
+}
+
+const a2wOptions: FoxgloveOptions = { gatewayName: 'A2W', handshakeMs: A2W_LIVE_CONFIG.websocketHandshakeMs };
 
 const PROTOCOLS = ['foxglove.sdk.v1', 'foxglove.websocket.v1'];
 const UNNEEDED_CAPABILITIES = new Set(['clientPublish', 'parameters', 'parametersSubscribe', 'services', 'assets']);
@@ -51,7 +60,12 @@ export class FoxgloveClient {
   private opened = false;
   private session: string | undefined;
 
-  constructor(url: string, private readonly events: Events, factory: FoxgloveSocketFactory = (address, protocols) => new WebSocket(address, protocols)) {
+  constructor(
+    url: string,
+    private readonly events: Events,
+    factory: FoxgloveSocketFactory = (address, protocols) => new WebSocket(address, protocols),
+    private readonly options: FoxgloveOptions = a2wOptions,
+  ) {
     const socket = factory(url, PROTOCOLS);
     this.socket = socket;
     socket.binaryType = 'arraybuffer';
@@ -62,12 +76,12 @@ export class FoxgloveClient {
       if (typeof event.data === 'string') this.receiveJson(event.data);
       else if (event.data instanceof ArrayBuffer) this.receiveBinary(event.data);
     };
-    socket.onerror = () => this.stop('无法访问 A2W 网关，请检查授权和连接配置', true);
+    socket.onerror = () => this.stop(`无法访问 ${options.gatewayName} 网关，请检查授权和连接配置`, true);
     socket.onclose = (event) => this.stop(
-      event.code === 1008 ? 'A2W 网关拒绝当前会话' : 'A2W 实时连接已断开',
+      event.code === 1008 ? `${options.gatewayName} 网关拒绝当前会话` : `${options.gatewayName} 实时连接已断开`,
       event.code !== 1008,
     );
-    this.handshakeTimer = setTimeout(() => this.stop('等待 Foxglove 握手超时', true), A2W_LIVE_CONFIG.websocketHandshakeMs);
+    this.handshakeTimer = setTimeout(() => this.stop('等待 Foxglove 握手超时', true), options.handshakeMs);
   }
 
   setTopics(topics: readonly string[]) {
@@ -157,9 +171,14 @@ export class FoxgloveClient {
 
   private receiveBinary(data: ArrayBuffer) {
     const view = new DataView(data);
-    if (!this.opened || data.byteLength < 13 || data.byteLength > MAX_FRAME_BYTES || view.getUint8(0) !== 1) return;
+    if (!this.opened || data.byteLength < 13 || view.getUint8(0) !== 1) return;
     const channel = this.subscriptionChannels.get(view.getUint32(1, true));
-    if (channel) this.events.message(channel, new Uint8Array(data, 13), view.getBigUint64(5, true));
+    if (!channel) return;
+    if (data.byteLength > MAX_FRAME_BYTES) {
+      this.events.oversizedFrame?.(channel, MAX_FRAME_BYTES);
+      return;
+    }
+    this.events.message(channel, new Uint8Array(data, 13), view.getBigUint64(5, true));
   }
 
   private sync() {
@@ -170,7 +189,8 @@ export class FoxgloveClient {
     const chosen = new Set<string>();
     for (const channel of this.channels.values()) {
       const oldId = this.subscriptions.get(channel.id);
-      const wanted = channel.encoding === 'cdr' && this.desired.has(channel.topic) && !chosen.has(channel.topic);
+      const wanted = channel.encoding === 'cdr' && this.desired.has(channel.topic) && !chosen.has(channel.topic) &&
+        (this.options.acceptsChannel?.(channel) ?? true);
       if (!wanted && oldId !== undefined) {
         subscriptionIds.push(oldId);
         this.subscriptionChannels.delete(oldId);
@@ -188,7 +208,7 @@ export class FoxgloveClient {
       if (subscriptionIds.length > 0) socket.send(JSON.stringify({ op: 'unsubscribe', subscriptionIds }));
       if (subscriptions.length > 0) socket.send(JSON.stringify({ op: 'subscribe', subscriptions }));
     } catch {
-      this.stop('A2W 订阅连接已断开', true);
+      this.stop(`${this.options.gatewayName} 订阅连接已断开`, true);
     }
   }
 }

@@ -18,11 +18,12 @@ interface TeleopPanelProps {
 export function TeleopPanel(props: TeleopPanelProps) {
   const source = useDataSource();
   const presetId = useUiStore((s) => s.presetId);
-  if (source.mode === 'live' || presetId !== 'default') {
+  const sceneView = useUiStore((s) => s.sceneView);
+  if (source.mode === 'live' || presetId !== 'default' || sceneView === 'local_map') {
     return (
       <section className="wb-panel" aria-label="键盘遥控栏">
         <div className="wb-panel-header"><span className="wb-panel-title">键盘遥控</span></div>
-        <div className="wb-panel-body"><p className="wb-hint">A2W 当前为只读监看，键盘遥控不可用。</p></div>
+        <div className="wb-panel-body"><p className="wb-hint">当前视图仅供查看，键盘遥控不可用。</p></div>
       </section>
     );
   }

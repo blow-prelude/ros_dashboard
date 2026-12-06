@@ -1,0 +1,156 @@
+# Go2 / Go2w 仿真建图与本地地图使用指南
+
+ROS Console 可以只读监看 `go2_sim_ws` 的 FAST-LIO2 建图。浏览器本地地图可在演示、仿真或 A2W 会话中使用。只看本地文件时，启动控制台即可。
+
+## 1. 准备环境
+
+| 组件 | 要求 |
+| --- | --- |
+| 仿真 | Ubuntu 22.04、ROS 2 Humble、Gazebo Classic 11，以及已构建的 `go2_sim_ws`。PGO 模式还需要仿真项目配置的 GTSAM。 |
+| 仿真数据桥 | Humble 版本的 `foxglove_bridge`。用 `ros2 pkg prefix foxglove_bridge` 检查，缺少时安装 `ros-humble-foxglove-bridge` 或加载已安装的 ROS overlay。 |
+| 控制台 | Node.js 20 或更高版本。浏览器需要 WebGL，推荐开启硬件加速。 |
+| 网关 | 本机开发使用 Vite。局域网交付使用 Caddy 2.8 或更高版本。 |
+
+以下命令在同一台电脑上运行仿真、Bridge 和 Vite。示例 ROS Domain 为 `117`，Gazebo Master 端口为 `11471`。已有仿真运行时，Bridge 使用该会话实际的 ROS Domain、RMW 和 DDS 发现设置。涉及新增仿真会话时，给它选用空闲的 Domain 与 Gazebo Master 端口。
+
+## 2. 本机接入
+
+### 在终端 A 启动 Gazebo 和 FAST-LIO2
+
+```bash
+cd /home/ww/program/projects/go2_sim_ws
+source /opt/ros/humble/setup.bash
+source install/local_setup.bash
+export ROS_DOMAIN_ID=117 ROS_LOCALHOST_ONLY=1 RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export GAZEBO_MASTER_URI=http://127.0.0.1:11471 GAZEBO_IP=127.0.0.1
+
+ros2 launch bringup sim_mapping.launch.py model:=go2 mapping_mode:=lio gui:=false rviz:=false
+```
+
+等待控制器启动、MID360 IMU 稳定和 `Simulation ready`。想同时查看 Gazebo 界面时，启动参数使用 `gui:=true`。换 Go2w 时用 `model:=go2w`。需要 PGO 回环和全局固定系 `map` 时用 `mapping_mode:=pgo`。
+
+如需指定办公场景，可在启动命令附加下列参数。以源码目录中的实际场景文件为准。
+
+```bash
+world:=/home/ww/program/projects/go2_sim_ws/src/bringup/worlds/office/service.world
+```
+
+### 在终端 B 启动只读 Bridge
+
+```bash
+cd /home/ww/program/projects/ros_dashborad
+source /opt/ros/humble/setup.bash
+source /home/ww/program/projects/go2_sim_ws/install/local_setup.bash
+export ROS_DOMAIN_ID=117 ROS_LOCALHOST_ONLY=1 RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+
+ros2 run foxglove_bridge foxglove_bridge --ros-args \
+  --params-file deploy/go2-sim/foxglove-readonly.yaml
+```
+
+Bridge 默认监听 `127.0.0.1:8766`。配置只允许订阅 FAST-LIO2 点云、轨迹、里程计、TF 和仿真时钟。网页连接使用控制台同源的 `/api/go2-sim/ws`。
+
+### 在终端 C 启动控制台
+
+```bash
+cd /home/ww/program/projects/ros_dashborad
+npm ci
+npm run dev -- --host 127.0.0.1
+```
+
+打开 Vite 打印的本机地址，通常为 [http://127.0.0.1:5173/](http://127.0.0.1:5173/)。Vite 在同一站点将 WebSocket 转发至 Bridge。连接管理中的 ROS Domain 文本框是地址草稿，实际域由启动 Bridge 的终端设置。
+
+## 3. 在浏览器查看实时建图
+
+1. 点击顶栏「连接管理」，选择「连接 Go2 / Go2w 仿真网关（只读）」。控制台会切到「Go2 / Go2w 仿真 · 建图」预设。看到仿真连接状态为「已连接」后关闭弹窗。
+2. 展开左侧「显示图层」。窄屏点顶栏「图层」打开抽屉。默认固定坐标系为 `lidar`，默认视角为 3D。
+3. 使用仿真项目的控制入口移动虚拟机器人。控制台会显示沿运动路径逐步累积的点云和 LIO 移动轨迹。可以开启「跟随机器人」、切换 2D/3D，或使用「复位」回到初始视角。
+4. 点击点云行展开属性。「建图预览」可选实时单帧或最近 60、180、600 秒。默认 60 秒，点云按 8 cm 体素累积，最多显示 100,000 个体素。切换「话题来源」到 `/fastlio2/body_cloud` 可看机体系单帧。
+5. 点击「关键 TF 坐标系」行查看各帧状态。LIO 显示 `lidar → body`。PGO 增加 `map → lidar` 后，可把固定系设为 `map` 观察对齐。纯 LIO 会话选择 `lidar`。
+6. 打开底部「话题与数据检查器」，按话题名搜索。若 Bridge 已连接但某个图层仍在等待数据，先检查仿真和 FAST-LIO2 是否已进入建图状态。
+
+| 常用话题 | 用途 |
+| --- | --- |
+| `/fastlio2/world_cloud` | 默认去畸变点云，`lidar` 系，支持累积。 |
+| `/fastlio2/body_cloud` | `body` 系点云，可切换为单帧显示。 |
+| `/fastlio2/lio_path` | FAST-LIO2 三维移动轨迹，保留实际高程。 |
+| `/tf`、`/tf_static` | 动态和静态变换，视图默认显示 `lidar`、`body`、`map`。 |
+| `/clock` | Gazebo 仿真时钟，用于处理仿真时间回跳。 |
+| `/fastlio2/lio_odom` | FAST-LIO2 里程计，可在话题检查器中查看。 |
+
+PGO 的 `map` 视图把 LIO 路径和点云一起变换到当前全局坐标系。需要查看 PGO 导出的优化地图时，加载对应的 PCD。
+
+使用 Go2 时，可以在加载了终端 A 同一套 ROS 环境变量的另一终端运行 `ros2 run teleop_twist_keyboard teleop_twist_keyboard`，将速度发到仿真的 `/cmd_vel`。该命令需要安装 `ros-humble-teleop-twist-keyboard`。使用 Go2w 时，可用 `gui:=true` 启动，并通过仿真项目的高层控制窗口移动机器人。
+
+## 4. 查看本地地图
+
+1. 点击核心场景右上角「地图工具」，选择「加载地图」。
+2. 在系统文件选择器里选择一份 `.pcd` 或一份 `.pickle`。也可按 Ctrl 或 Command 多选同一份地图的两个文件，例如 `office.pcd` 和 `office.pickle`。主体区分大小写，扩展名大小写均可。
+3. 加载完成后，核心区切到「本地地图」。PCD 按高程着色，PCT 层析图按通行代价着色。双文件导入可用左侧图层复选框分别显隐。切到 2D 可俯视检查布局，切回 3D 可查看实际高差。
+4. 点击「场景」回到实时建图或之前的演示场景。用「本地地图」可再次打开本页最近一次成功导入的地图。每次导入成功都替换整批图层。取消、读入失败或文件名不一致时，上一批仍可查看。
+
+文件仅在浏览器内存中解析和展示，页面刷新后需重新选择。地图使用文件坐标。同名配对只验证文件名，双图层视图会提示「文件坐标，对齐未验证」。
+
+| 格式 | 支持内容 | 大小限制 |
+| --- | --- | --- |
+| PCD | PCD 0.7 的 ASCII、二进制和 LZF 压缩二进制。必须包含 `x`、`y`、`z` 标量字段。 | 原文件 256 MiB，解压数据 256 MiB。 |
+| Pickle | PCT 导出的 protocol 5 NumPy 层析地图，包含 `data`、`center` 和 `resolution`。 | 64 MiB。 |
+
+每层最多渲染 300,000 点。通用 Python 对象 pickle、损坏文件以及 Git LFS 指针会显示格式错误。仓库中历史文件若名称不同，可以各自单选。需要配对时，先确认两份文件来自同一地图，再将副本命名为同一主体。
+
+「保存地图」仍是置灰占位。需要从正在运行的 PGO 仿真导出时，在加载了**同一仿真 ROS 环境**的终端操作。PGO 服务在仿真主机上写入已存在的目录。
+
+```bash
+map_dir=$(mktemp -d /tmp/go2-pgo-map.XXXXXX)
+ros2 service call /pgo/save_maps interface/srv/SaveMaps \
+  "{file_path: '$map_dir', save_patches: false}"
+ls -lh "$map_dir/map.pcd"
+```
+
+服务成功后，在浏览器选择生成的 `map.pcd`。PCT pickle 由对应的 PCT 地图生成流程导出，可和 PCD 一同选择，也可独立查看。
+
+## 5. 局域网访问与 A2W 共存
+
+准备好仿真和 Bridge 后，在控制台根目录构建网页并启动带 TLS 与登录鉴权的网关。示例让浏览器通过 `localhost:8444` 访问，跨电脑查看时换成浏览器能解析的主机名和实际端口。
+
+```bash
+npm ci
+npm run build
+export GO2_SIM_SITE=localhost:8444
+export GO2_SIM_WEB_ROOT="$PWD/dist"
+export GO2_SIM_VIEWER_USER=viewer
+GO2_SIM_VIEWER_PASSWORD_HASH="$(caddy hash-password)"
+export GO2_SIM_VIEWER_PASSWORD_HASH
+
+caddy validate --config deploy/go2-sim/Caddyfile --adapter caddyfile
+caddy run --config deploy/go2-sim/Caddyfile --adapter caddyfile
+```
+
+打开 [https://localhost:8444/](https://localhost:8444/) 并登录。使用内置 CA 时，将该 Caddy 实例产生的根证书加入浏览器信任。证书可在 `caddy environ` 显示的 `caddy.AppDataDir` 下找到，路径为 `pki/authorities/local/root.crt`。Bridge 绑定回环地址。当 Caddy 与仿真主机分开部署时，需在网关主机把上游转发到本机的 `127.0.0.1:8766`。
+
+已经使用 A2W Caddy 站点时，可在该站点的鉴权 `route` 内、静态文件处理前引入 Go2 路由片段。此示例假定配置与仓库 `deploy/a2w/Caddyfile` 放在同级目录。
+
+```caddyfile
+import ../go2-sim/routes.caddy https://{$A2W_SITE}
+```
+
+同一站点中，A2W 实时入口使用 `/api/a2w/ws` 和本机端口 `8765`。A2W 侧车地图继续使用 `/api/a2w/map`。Go2 使用 `/api/go2-sim/ws` 和 `8766`。在「连接管理」中切换活动会话。选择显示预设只会更新图层，重新打开页面后须显式连接。A2W 部署和地图导航操作见 [A2W 使用指南](a2w-live-deploy.md)。
+
+## 6. 故障排查
+
+| 现象 | 检查方法 |
+| --- | --- |
+| 未连接或握手超时 | 检查终端 B 中 Bridge 是否监听 `127.0.0.1:8766`，浏览器是否从 Vite 或 Caddy 站点进入。局域网检查主机名、证书和登录凭据。 |
+| 已连接，图层仍显示「等待仿真数据」 | 在与仿真同环境的终端执行 `ros2 topic list -t`。核对 `ROS_DOMAIN_ID`、RMW、`ROS_LOCALHOST_ONLY` 和仿真是否已就绪。 |
+| 只有 TF，点云或轨迹没有变化 | 确认图层可见、Gazebo 物理未暂停、IMU 已完成初始化。可用 `ros2 topic hz /fastlio2/world_cloud` 检查实际发布频率。 |
+| 选择 `map` 时点云不显示 | LIO 使用 `lidar`。PGO 模式可用 `ros2 run tf2_ros tf2_echo map lidar` 检查全局对齐发布。 |
+| 快照或路径在暂停后显示过期 | 恢复 Gazebo 模拟时钟并等待新帧。仿真时间回跳会重置控制台的动态显示缓冲。要重启建图算法本身，重启仿真工作空间的建图会话。 |
+| 长时间运行后提示轨迹超限 | FAST-LIO2 会发送完整累计路径。控制台正常绘制时最多保留 10,000 个采样点。原始消息超限时，轨迹图层显示具体原因，点云和 TF 继续更新。 |
+| 双文件提示不同名 | 比较最后一个点前的完整名称。例如 `office.v2.pcd` 配 `office.v2.pickle`。 |
+| 导入提示文件过大或格式无效 | 检查文件大小、PCD 头部及 PCT 导出格式。Git LFS 仓库需要拉取实际地图内容。 |
+| 浏览器显示 WebGL 不可用 | 启用浏览器硬件加速后刷新。连接状态和话题检查器仍可用于排查。 |
+
+## 7. 修改仿真显示默认值
+
+Go2 / Go2w 的图层、固定系、视角、话题、点云累积及跟随帧集中在 [go2SimConfig.ts](../src/config/go2SimConfig.ts)。已有浏览器会按预设恢复用户偏好。验证修改后的默认值时，可使用新的浏览器资料目录。
+
+运行 `npm run check` 检查 ESLint、TypeScript、Vitest 与生产构建。接入思路及实施验收条件见 [设计文档](devel/2026-12-05-go2-sim-mapping-design.md)。

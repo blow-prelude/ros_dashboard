@@ -35,9 +35,10 @@ export class CdrReader {
   f64() { return this.view.getFloat64(this.take(8, 8), this.littleEndian); }
   skip(length: number, alignment = 1) { this.take(length, alignment); }
 
-  count(limit: number, minimumSize: number) {
+  count(limit: number, minimumSize: number, overflowMessage = 'ROS 2 数组尺寸无效') {
     const size = this.u32();
-    if (size > limit || size * minimumSize > this.payload.length - this.offset) {
+    if (size > limit) throw new Error(overflowMessage);
+    if (size * minimumSize > this.payload.length - this.offset) {
       throw new Error('ROS 2 数组尺寸无效');
     }
     return size;

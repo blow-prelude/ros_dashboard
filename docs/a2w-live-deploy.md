@@ -229,7 +229,7 @@ python3 -B deploy/a2w/console_maps.py nav -- --wait-click --no-ready
 ```bash
 A2W_WS=/home/unitree/legbot_3D_Nav_ros2
 python3 -B tools/a2w_map_sidecar.py --ws "$A2W_WS" \
-  --pcd indoor_scene9 --tomogram indoor_scene9_go2
+  --pcd indoor_scene9 --tomogram indoor_scene9
 ```
 
 `--ws` 指向狗端地图和读取器所在的工作区。只有同时配置两份地图时，新侧车才给出完整的 `mapContract`。旧版侧车仍可提供地图浏览，配对导航入口要求完整契约。

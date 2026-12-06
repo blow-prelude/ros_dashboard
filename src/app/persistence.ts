@@ -6,8 +6,7 @@ import type {
   TeleopActionId,
   TeleopSettings,
 } from '@/data/contracts';
-import { isPresetId, PRESET_IDS, WORKBENCH_PRESETS, type PresetId } from '@/config/presetRegistry';
-import { A2W_DECAY_OPTIONS, A2W_TOPIC_CHOICES } from '@/config/unitreeA2wConfig';
+import { isPresetId, LIVE_PROFILES, PRESET_IDS, WORKBENCH_PRESETS, type PresetId } from '@/config/presetRegistry';
 import {
   clampTeleopLimits,
   DEFAULT_TELEOP_SETTINGS,
@@ -69,7 +68,9 @@ function sanitizeTeleopSettings(raw: unknown): TeleopSettings {
 }
 
 function sanitizeLayers(presetId: PresetId, raw: unknown): LayerConfig[] {
-  const defaults = WORKBENCH_PRESETS[presetId].createLayers();
+  const preset = WORKBENCH_PRESETS[presetId];
+  const defaults = preset.createLayers();
+  const profile = preset.liveProfile && LIVE_PROFILES[preset.liveProfile];
   if (!Array.isArray(raw)) return defaults;
 
   const byId = new Map<string, Record<string, unknown>>();
@@ -85,7 +86,7 @@ function sanitizeLayers(presetId: PresetId, raw: unknown): LayerConfig[] {
 
     const visible = typeof saved.visible === 'boolean' ? saved.visible : def.visible;
     const topic = (fallback: string) => typeof saved.topic === 'string'
-      && (presetId === 'default' || (A2W_TOPIC_CHOICES[def.id] ?? [fallback]).includes(saved.topic))
+      && (!profile || (profile.topicChoices[def.id] ?? [fallback]).includes(saved.topic))
       ? saved.topic : fallback;
     switch (def.kind) {
       case 'robot_model':
@@ -107,7 +108,7 @@ function sanitizeLayers(presetId: PresetId, raw: unknown): LayerConfig[] {
           sliceIndex: typeof saved.sliceIndex === 'number' && Number.isSafeInteger(saved.sliceIndex)
             && saved.sliceIndex >= 0 ? saved.sliceIndex : def.sliceIndex,
           decaySec: def.decaySec !== undefined
-            ? A2W_DECAY_OPTIONS.find((option) => option === saved.decaySec) ?? def.decaySec
+            ? profile?.decayOptions.find((option) => option === saved.decaySec) ?? def.decaySec
             : undefined,
           pointSize: typeof saved.pointSize === 'number' ? saved.pointSize : def.pointSize,
           color: typeof saved.color === 'string' ? saved.color : def.color,

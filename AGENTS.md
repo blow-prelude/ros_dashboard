@@ -74,7 +74,8 @@ src/features/    独立业务模块（connection / layers / viewport / teleop / 
 - **概念边界**：
   - 2D/3D **视角切换** 与 2D/3D **建图模式** 完全独立。
   - **视频画中画**（`VideoPipWindow`）负责实时视频监看；图层中的 **`图像(3D投影)`** 仅用于带相机标定信息的 3D 空间投影。
-  - **保存地图**唯一收口在右侧 `TaskPanel`，场景工具栏不重复放置。
+  - **地图工具**统一放在核心场景工具栏右上角。保存地图为禁用占位，本地加载支持单份 PCD、单份 PCT pickle 或同名配对。
+  - 浏览器本地地图在独立视图中使用文件坐标，实时 ROS 图层继续订阅。Go2 / Go2w 仿真默认图层、相机与固定坐标系在 `src/config/go2SimConfig.ts`。
 - **键盘遥控约定**：
   - 默认键位：`U` 左转、`I` 前进、`O` 右转、`J` 左平移、`K` 停止、`L` 右平移、`M` 后退；总开关旁齿轮支持自定义 7 键与速度上限。
   - 差速底盘直接过滤左右平移指令（`vy = 0`）；全向底盘正常响应。
@@ -101,7 +102,9 @@ src/features/    独立业务模块（connection / layers / viewport / teleop / 
 | `src/features/teleop/` | 遥控配置注册表、`useTeleop` 钩子、遥控面板、齿轮设置弹窗 |
 | `src/features/video/` | 悬浮画中画模拟相机 |
 | `src/features/topics/` | 底部折叠/展开话题与 ROS 2 JSON 检查器 |
-| `src/features/tasks/` | 右侧可折叠任务控制栏（含唯一保存地图入口） |
+| `src/features/tasks/` | 右侧可折叠任务控制栏 |
+| `src/data/maps/` | 浏览器地图文件选择校验、Worker 解析及本地快照 |
+| `docs/go2-sim-guide.md` | Go2 / Go2w 仿真实时建图、本地地图加载和部署操作指南 |
 | `docs/devel/ros2-workbench-plan-v2.md` | 总体三阶段修订方案（保留原 `ros2-workbench-plan.md` 不覆盖） |
 | `docs/devel/2026-11-22-phase1-workbench-design.md` | 第一阶段前端详细设计方案 |
 | `docs/devel/prototypes-v2/` | v2 静态矢量/高清产品原型与校验脚本（保留原 `prototypes/` 不覆盖） |

@@ -11,17 +11,15 @@ import {
 } from 'lucide-react';
 import { useUiStore, type ViewportTool } from '@/app/uiStore';
 import { useDataSource } from '@/data/useDataSource';
+import { MapTools } from './MapTools';
 
-/**
- * Scene toolbar strictly manages viewport navigation, view projection (2D/3D), and map pose picking.
- * "保存地图" is intentionally omitted here and unified inside the right TaskPanel.
- */
 export function SceneToolbar() {
   const source = useDataSource();
   const presetId = useUiStore((s) => s.presetId);
-  const canPick = source.mode === 'mock' && presetId === 'default';
+  const localMapOpen = useUiStore((s) => s.sceneView === 'local_map');
+  const canPick = !localMapOpen && source.mode === 'mock' && presetId === 'default';
   const layoutTier = useUiStore((s) => s.layoutTier);
-  const viewMode = useUiStore((s) => s.viewMode);
+  const viewMode = useUiStore((s) => s.sceneView === 'local_map' ? s.localMapViewMode : s.viewMode);
   const activeTool = useUiStore((s) => s.activeTool);
   const followRobot = useUiStore((s) => s.followRobot);
   const taskPanelOpen = useUiStore((s) => s.taskPanelOpen);
@@ -83,7 +81,7 @@ export function SceneToolbar() {
           className="wb-btn wb-btn-sm"
           data-active={activeTool === 'pick_initial'}
           disabled={!canPick}
-          title={canPick ? undefined : 'A2W 只读图层不接受位姿设置'}
+          title={canPick ? undefined : '当前视图仅供查看'}
           onClick={() => setActiveTool(activeTool === 'pick_initial' ? 'pan' : 'pick_initial')}
         >
           <Target size={13} />
@@ -95,7 +93,7 @@ export function SceneToolbar() {
           className="wb-btn wb-btn-sm"
           data-active={activeTool === 'pick_goal'}
           disabled={!canPick}
-          title={canPick ? undefined : 'A2W 只读图层不接受导航目标'}
+          title={canPick ? undefined : '当前视图仅供查看'}
           onClick={() => setActiveTool(activeTool === 'pick_goal' ? 'pan' : 'pick_goal')}
         >
           <MapPin size={13} />
@@ -134,6 +132,7 @@ export function SceneToolbar() {
           type="button"
           className="wb-btn wb-btn-sm"
           data-active={followRobot}
+          disabled={localMapOpen}
           onClick={() => setFollowRobot(!followRobot)}
         >
           <Crosshair size={13} />
@@ -150,6 +149,7 @@ export function SceneToolbar() {
             展开任务栏
           </button>
         )}
+        <MapTools />
       </div>
     </div>
   );

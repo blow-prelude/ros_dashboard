@@ -1,0 +1,24 @@
+/**:
+  ros__parameters:
+    address: 127.0.0.1
+    port: 8766
+    tls: false
+    use_sim_time: true
+    remote_access: false
+    sysinfo: false
+    include_hidden: false
+    publish_client_count: false
+    # Keep the string-array type in Humble while enabling only server time messages.
+    capabilities: ["time"]
+    client_topic_whitelist: ["(?!)"]
+    param_whitelist: ["(?!)"]
+    service_whitelist: ["(?!)"]
+    asset_uri_allowlist: ["(?!)"]
+    topic_whitelist:
+      - "^/tf$"
+      - "^/tf_static$"
+      - "^/clock$"
+      - "^/fastlio2/world_cloud$"
+      - "^/fastlio2/body_cloud$"
+      - "^/fastlio2/lio_path$"
+      - "^/fastlio2/lio_odom$"

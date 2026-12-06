@@ -1,11 +1,13 @@
+import { A2W_SCENE } from '@/config/a2wViewportConfig';
+import { GO2_SIM_DEVICE_ID, GO2_SIM_LIVE_CONFIG, GO2_SIM_SCENE, GO2_SIM_TOPICS, GO2_SIM_TOPIC_TYPES } from '@/config/go2SimConfig';
 import { A2W_LIVE_CONFIG, A2W_TOPICS } from '@/config/unitreeA2wConfig';
 import type {
-  ConnectionStatus, DeviceProfile, HardwareMetrics, PathData, PointCloudData, Pose2D,
+  ConnectionStatus, DeviceProfile, HardwareMetrics, LiveProfileId, PathData, PointCloudData, Pose2D,
   RobotDataSource, SceneSnapshot, TopicMeta, Twist2D,
 } from '@/data/contracts';
 import { FoxgloveClient, type FoxgloveChannel, type FoxgloveSocketFactory } from './foxgloveClient';
 import { loadMapAssets } from './mapAssetClient';
-import { decodeAlignment, decodeMarker, decodeOdometry, decodePath, decodePointCloud, decodeTf, yawFromQuaternion, type CloudDecodeBuffers } from './rosDecoders';
+import { decodeAlignment, decodeClock, decodeMarker, decodeOdometry, decodePath, decodePointCloud, decodeTf, stampNs, yawFromQuaternion, type CloudDecodeBuffers } from './rosDecoders';
 import { TfBuffer } from './tfBuffer';
 
 const TF = '/tf';
@@ -16,10 +18,11 @@ const BASE_ODOM = '/fast_lio/odometry_base';
 const TF_TYPE = 'tf2_msgs/msg/TFMessage';
 const CLOUD_TYPE = 'sensor_msgs/msg/PointCloud2';
 const PATH_TYPE = 'nav_msgs/msg/Path';
+const CLOCK_TYPE = GO2_SIM_TOPIC_TYPES[GO2_SIM_TOPICS.clock];
 const MARKER_TYPE = 'visualization_msgs/msg/Marker';
 const ODOM_TYPE = 'nav_msgs/msg/Odometry';
 const ALIGNMENT_TYPE = 'localizer_interfaces/msg/Alignment';
-const EXPECTED: Readonly<Record<string, string>> = {
+const A2W_TOPIC_TYPES: Readonly<Record<string, string>> = {
   [TF]: TF_TYPE, [STATIC_TF]: TF_TYPE, [ALIGNMENT]: ALIGNMENT_TYPE,
   [SENSOR_ODOM]: ODOM_TYPE, [BASE_ODOM]: ODOM_TYPE,
   [A2W_TOPICS.lioCloud]: CLOUD_TYPE, [A2W_TOPICS.lioBodyCloud]: CLOUD_TYPE,
@@ -27,8 +30,9 @@ const EXPECTED: Readonly<Record<string, string>> = {
   [A2W_TOPICS.trajectory]: PATH_TYPE, [A2W_TOPICS.pct]: PATH_TYPE, [A2W_TOPICS.pctRaw]: PATH_TYPE,
   [A2W_TOPICS.scan]: MARKER_TYPE,
 };
-const SUPPORTED = new Set(Object.values(EXPECTED));
-const STATIC_TOPICS = new Set<string>([STATIC_TF, A2W_TOPICS.tomogramRos, A2W_TOPICS.pcdRos]);
+const A2W_SUPPORTED_TYPES = new Set(Object.values(A2W_TOPIC_TYPES));
+const A2W_STATIC_TOPICS = new Set<string>([STATIC_TF, A2W_TOPICS.tomogramRos, A2W_TOPICS.pcdRos]);
+const GO2_SIM_STATIC_TOPICS = new Set<string>([GO2_SIM_TOPICS.tfStatic]);
 const ASSETS = [A2W_TOPICS.pcd, A2W_TOPICS.tomogram];
 const PATHS = new Set<string>([A2W_TOPICS.pct, A2W_TOPICS.pctRaw, A2W_TOPICS.scan]);
 
@@ -50,35 +54,29 @@ interface Received {
   summary: unknown;
 }
 interface LiveSourceOptions {
+  profile?: LiveProfileId;
   socketFactory?: FoxgloveSocketFactory;
   fetcher?: typeof fetch;
   url?: string;
 }
 
-function websocketUrl(): string {
-  const url = new URL(A2W_LIVE_CONFIG.websocketPath, window.location.href);
+function websocketUrl(path: string): string {
+  const url = new URL(path, window.location.href);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   return url.href;
 }
-function isCompatible(channel: FoxgloveChannel): boolean {
-  return channel.encoding === 'cdr' && SUPPORTED.has(channel.schemaName) &&
-    (!EXPECTED[channel.topic] || EXPECTED[channel.topic] === channel.schemaName);
-}
-
 export class LiveRobotDataSource implements RobotDataSource {
   readonly mode = 'live' as const;
+  readonly liveProfile: LiveProfileId;
   readonly demoControls = { setTwist() {}, applyInitialPose() {} };
 
-  private readonly device: DeviceProfile = {
-    id: 'unitree-a2w', name: 'Unitree A2W', ip: '', chassisType: 'omnidirectional', chassisLabel: '四足轮腿',
-    domainId: A2W_LIVE_CONFIG.robotDomainId, agentReady: true, description: '通过当前站点的 A2W 网关读取 ROS 2 图层',
-    capabilities: {
-      canTeleop: false, supportsStrafe: false, canNavigate: false, canMapping: false, canSaveMap: false,
-      hardMaxVx: 0, hardMaxVy: 0, hardMaxWz: 0,
-      disabledReasons: { navigate: READ_ONLY, mapping: READ_ONLY, saveMap: READ_ONLY },
-    },
-  };
-  private readonly devices = [this.device] as const;
+  private readonly simulation: boolean;
+  private readonly config: typeof A2W_LIVE_CONFIG | typeof GO2_SIM_LIVE_CONFIG;
+  private readonly gatewayName: string;
+  private readonly topicTypes: Readonly<Record<string, string>>;
+  private readonly staticTopics: ReadonlySet<string>;
+  private readonly device: DeviceProfile;
+  private readonly devices: readonly DeviceProfile[];
   private readonly knownFrames = new Set<string>();
   private lastFrameSignature = '';
   private readonly cloudBuffers = new Map<string, CloudDecodeBuffers>();
@@ -86,7 +84,7 @@ export class LiveRobotDataSource implements RobotDataSource {
   private readonly poseSubscribers = new Set<(pose: Pose2D, twist: Twist2D) => void>();
   private readonly topicSubscribers = new Map<string, Set<(payload: unknown) => void>>();
   private readonly topicListeners = new Set<() => void>();
-  private readonly frames = new TfBuffer();
+  private readonly frames: TfBuffer;
   private readonly received = new Map<string, Received>();
   private readonly decoderErrors = new Map<string, string>();
   private clouds: Record<string, PointCloudData> = {};
@@ -105,7 +103,7 @@ export class LiveRobotDataSource implements RobotDataSource {
   private retry = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private healthTimer: ReturnType<typeof setInterval> | undefined;
-  private note = 'A2W 只读网关未连接';
+  private note: string;
   private pose = INITIAL_POSE;
   private twist = ZERO_TWIST;
   private localKey: string | undefined;
@@ -114,8 +112,33 @@ export class LiveRobotDataSource implements RobotDataSource {
   private bodyStamp: bigint | undefined;
   private alignment: ReturnType<typeof decodeAlignment> | undefined;
   private alignmentExpiry = 0;
+  private sceneEpoch = 0;
+  private simClockStamp: bigint | undefined;
 
   constructor(private readonly options: LiveSourceOptions = {}) {
+    this.liveProfile = options.profile ?? 'a2w';
+    this.simulation = this.liveProfile === 'go2_sim';
+    this.config = this.simulation ? GO2_SIM_LIVE_CONFIG : A2W_LIVE_CONFIG;
+    this.gatewayName = this.simulation ? GO2_SIM_LIVE_CONFIG.gatewayName : 'A2W';
+    this.topicTypes = this.simulation ? GO2_SIM_TOPIC_TYPES : A2W_TOPIC_TYPES;
+    this.staticTopics = this.simulation ? GO2_SIM_STATIC_TOPICS : A2W_STATIC_TOPICS;
+    this.frames = this.simulation ? new TfBuffer({ ...GO2_SIM_LIVE_CONFIG, worldFrame: GO2_SIM_SCENE.worldFrame }) : new TfBuffer();
+    const readOnly = this.simulation ? '仿真只读接入' : READ_ONLY;
+    this.device = {
+      id: this.simulation ? GO2_SIM_DEVICE_ID : 'unitree-a2w',
+      name: this.simulation ? GO2_SIM_LIVE_CONFIG.gatewayName : 'Unitree A2W',
+      ip: '', chassisType: 'omnidirectional',
+      chassisLabel: this.simulation ? GO2_SIM_LIVE_CONFIG.chassisLabel : '四足轮腿',
+      domainId: this.config.robotDomainId, agentReady: true,
+      description: this.simulation ? GO2_SIM_LIVE_CONFIG.deviceDescription : '通过当前站点的 A2W 网关读取 ROS 2 图层',
+      capabilities: {
+        canTeleop: false, supportsStrafe: false, canNavigate: false, canMapping: false, canSaveMap: false,
+        hardMaxVx: 0, hardMaxVy: 0, hardMaxWz: 0,
+        disabledReasons: { navigate: readOnly, mapping: readOnly, saveMap: readOnly },
+      },
+    };
+    this.devices = [this.device];
+    this.note = `${this.gatewayName} 只读网关未连接`;
     this.refreshTopics();
   }
 
@@ -127,6 +150,7 @@ export class LiveRobotDataSource implements RobotDataSource {
   getCurrentTwist() { return this.twist; }
   getHardwareSnapshot() { return UNAVAILABLE; }
   getTopics() { return this.topics; }
+  getLiveSceneEpoch() { return this.sceneEpoch; }
 
   connect(deviceId: string): boolean {
     if (deviceId !== this.device.id) return false;
@@ -145,9 +169,10 @@ export class LiveRobotDataSource implements RobotDataSource {
     this.client?.dispose();
     this.client = undefined;
     this.catalog = [];
+    this.simClockStamp = undefined;
     this.resetScene();
     this.abortMaps();
-    this.setStatus('disconnected', 'A2W 只读网关未连接');
+    this.setStatus('disconnected', `${this.gatewayName} 只读网关未连接`);
     this.refreshTopics();
   }
 
@@ -180,13 +205,14 @@ export class LiveRobotDataSource implements RobotDataSource {
     const aligned = this.isAligned(now);
     const clouds = { ...this.mapClouds };
     for (const [topic, cloud] of Object.entries(this.clouds)) {
-      if (STATIC_TOPICS.has(topic) || now - (this.received.get(topic)?.now ?? 0) <= A2W_LIVE_CONFIG.streamTimeoutMs) clouds[topic] = cloud;
+      if (this.staticTopics.has(topic) || now - (this.received.get(topic)?.now ?? 0) <= this.config.streamTimeoutMs) clouds[topic] = cloud;
     }
     const paths = { ...this.paths };
     if (now >= this.localExpiresAt) delete paths[A2W_TOPICS.scan];
     if (!aligned) for (const topic of PATHS) delete paths[topic];
+    const gridSize = this.simulation ? GO2_SIM_SCENE.gridSize : A2W_SCENE.gridSize;
     return {
-      sceneName: 'Unitree A2W', bounds: { width: 48, height: 48 }, obstacles: [],
+      sceneName: this.device.name, bounds: { width: gridSize, height: gridSize }, obstacles: [],
       tfEdges: this.frames.getEdges(now, aligned), occupancyGrids: {}, pointClouds: clouds, paths,
       localPath: paths[A2W_TOPICS.scan] ?? EMPTY_PATH,
     };
@@ -238,17 +264,17 @@ export class LiveRobotDataSource implements RobotDataSource {
   private startSocket() {
     if (!this.desired) return;
     const generation = ++this.generation;
-    this.setStatus('disconnected', '正在连接 A2W 只读网关…');
+    this.setStatus('disconnected', `正在连接 ${this.gatewayName} 只读网关…`);
     try {
       const events = {
         opened: (protocol: string) => {
           if (generation !== this.generation) return;
           this.retry = 0;
-          this.setStatus('connected', `A2W 只读 · ${protocol}`);
+          this.setStatus('connected', `${this.gatewayName} 只读 · ${protocol}`);
           this.healthTimer = setInterval(() => {
             if (!this.isAligned(performance.now())) this.clearNavigation();
             this.refreshTopics();
-          }, A2W_LIVE_CONFIG.healthIntervalMs);
+          }, this.config.healthIntervalMs);
           this.ensureMaps();
         },
         closed: (reason: string, retry: boolean) => {
@@ -260,11 +286,22 @@ export class LiveRobotDataSource implements RobotDataSource {
         message: (ch: FoxgloveChannel, payload: Uint8Array) => {
           if (generation === this.generation) this.onMessage(ch, payload);
         },
+        oversizedFrame: (channel: FoxgloveChannel, maxBytes: number) => {
+          if (this.simulation && generation === this.generation) {
+            this.recordDecoderError(channel.topic, `WebSocket 帧大小超过上限（${maxBytes / 1024 ** 2} MiB）`);
+          }
+        },
       };
-      this.client = new FoxgloveClient(this.options.url ?? websocketUrl(), events, this.options.socketFactory);
+      this.client = new FoxgloveClient(
+        this.options.url ?? websocketUrl(this.config.websocketPath), events, this.options.socketFactory, {
+          gatewayName: this.gatewayName,
+          handshakeMs: this.config.websocketHandshakeMs,
+          acceptsChannel: this.simulation ? (channel) => this.isCompatible(channel) : undefined,
+        },
+      );
       this.syncTopics();
     } catch {
-      this.onSocketClosed('无法建立 A2W WebSocket', true);
+      this.onSocketClosed(`无法建立 ${this.gatewayName} WebSocket`, true);
     }
   }
 
@@ -273,12 +310,13 @@ export class LiveRobotDataSource implements RobotDataSource {
     this.client = undefined;
     clearInterval(this.healthTimer);
     this.catalog = [];
+    this.simClockStamp = undefined;
     this.resetScene();
     this.abortMaps();
     this.setStatus('disconnected', reason);
     this.refreshTopics();
     if (this.desired && retry) {
-      const delay = Math.min(A2W_LIVE_CONFIG.retryStartMs * 2 ** this.retry, A2W_LIVE_CONFIG.retryMaxMs);
+      const delay = Math.min(this.config.retryStartMs * 2 ** this.retry, this.config.retryMaxMs);
       this.retry++;
       this.retryTimer = setTimeout(() => this.startSocket(), delay);
     }
@@ -292,7 +330,7 @@ export class LiveRobotDataSource implements RobotDataSource {
 
   private updateCatalog(channels: readonly FoxgloveChannel[]) {
     const removed = this.catalog.filter((old) => !channels.some((item) => item.id === old.id && item.topic === old.topic));
-    this.catalog = channels;
+    this.catalog = this.simulation ? channels.filter(({ topic }) => Object.hasOwn(this.topicTypes, topic)) : channels;
     if (removed.some(({ topic }) => topic === TF || topic === STATIC_TF)) {
       this.resetScene();
       // Replay static TF if it remains advertised while the dynamic publisher is replaced.
@@ -310,22 +348,42 @@ export class LiveRobotDataSource implements RobotDataSource {
 
   private syncTopics(exclude?: string) {
     const desired = new Set([...this.layerTopics, ...this.topicSubscribers.keys()]);
-    if (desired.has(A2W_TOPICS.scan)) desired.add(A2W_TOPICS.pct);
     desired.add(TF);
     desired.add(STATIC_TF);
-    desired.add(ALIGNMENT);
-    if (this.poseSubscribers.size > 0) {
-      const hasBase = this.catalog.some((channel) => channel.topic === BASE_ODOM && isCompatible(channel));
-      desired.add(hasBase ? BASE_ODOM : SENSOR_ODOM);
+    if (this.simulation) {
+      desired.add(GO2_SIM_TOPICS.clock);
+      if (this.poseSubscribers.size > 0) desired.add(GO2_SIM_TOPICS.odometry);
+    } else {
+      if (desired.has(A2W_TOPICS.scan)) desired.add(A2W_TOPICS.pct);
+      desired.add(ALIGNMENT);
+      if (this.poseSubscribers.size > 0) desired.add(this.hasBaseOdometry() ? BASE_ODOM : SENSOR_ODOM);
     }
     for (const channel of this.catalog) {
       if (!desired.has(channel.topic)) this.dropTopic(channel.topic);
     }
-    this.client?.setTopics(this.catalog.filter((channel) => channel.topic !== exclude && desired.has(channel.topic) && isCompatible(channel)).map(({ topic }) => topic));
+    this.client?.setTopics(this.catalog
+      .filter((channel) => channel.topic !== exclude && desired.has(channel.topic) && this.isCompatible(channel))
+      .map(({ topic }) => topic));
+  }
+
+  private isCompatible(channel: FoxgloveChannel): boolean {
+    if (channel.encoding !== 'cdr') return false;
+    const expected = this.topicTypes[channel.topic];
+    return this.simulation ? expected === channel.schemaName :
+      A2W_SUPPORTED_TYPES.has(channel.schemaName) && (!expected || expected === channel.schemaName);
+  }
+
+  private hasBaseOdometry() {
+    return this.catalog.some((channel) => channel.topic === BASE_ODOM && this.isCompatible(channel));
+  }
+
+  private aheadOfSimulationClock(stamp: bigint | undefined) {
+    return stamp !== undefined && this.simClockStamp !== undefined &&
+      stamp - this.simClockStamp > GO2_SIM_LIVE_CONFIG.maxClockLeadNs;
   }
 
   private onMessage(channel: FoxgloveChannel, payload: Uint8Array) {
-    if (!isCompatible(channel)) return;
+    if (!this.isCompatible(channel)) return;
     const now = performance.now();
     const topic = channel.topic;
     let summary: unknown;
@@ -333,17 +391,22 @@ export class LiveRobotDataSource implements RobotDataSource {
     let note: string | undefined;
     try {
       switch (channel.schemaName) {
-        case TF_TYPE: {
-          const edges = decodeTf(payload, topic === STATIC_TF);
-          for (const edge of edges) {
-            if (edge.parentFrame !== 'camera_init' || edge.childFrame !== 'body' || edge.stampNs === undefined) continue;
-            if (this.bodyStamp !== undefined && this.bodyStamp - edge.stampNs > A2W_LIVE_CONFIG.clockRewindNs) {
-              this.resetScene();
-              this.syncTopics(STATIC_TF);
-              this.syncTopics();
-            }
-            if (this.bodyStamp === undefined || edge.stampNs > this.bodyStamp) this.bodyStamp = edge.stampNs;
+        case CLOCK_TYPE: {
+          const clockMessage = decodeClock(payload);
+          const stamp = stampNs(clockMessage.clock);
+          if (this.simClockStamp !== undefined && stamp < this.simClockStamp) {
+            this.resetScene(true);
           }
+          this.simClockStamp = stamp;
+          summary = clockMessage;
+          break;
+        }
+        case TF_TYPE: {
+          const decoded = decodeTf(payload, topic === STATIC_TF);
+          const edges = topic !== STATIC_TF && this.simClockStamp !== undefined ?
+            decoded.filter((edge) => !this.aheadOfSimulationClock(edge.stampNs)) : decoded;
+          if (decoded.length > 0 && edges.length === 0) return;
+          if (!this.simulation) this.checkA2wBodyStamp(edges);
           this.frames.ingest(edges, now);
           for (const edge of edges) {
             this.knownFrames.add(edge.parentFrame);
@@ -373,6 +436,7 @@ export class LiveRobotDataSource implements RobotDataSource {
           // Decode into a staging buffer, and recycle the previous cloud only after publishing the new reference.
           const staging = this.cloudBuffers.get(topic) ?? { positions: new Float32Array(), scalars: new Float32Array() };
           const { cloud, summary: decoded } = decodePointCloud(payload, topic === A2W_TOPICS.tomogramRos ? 'cost' : 'intensity', staging);
+          if (this.aheadOfSimulationClock(cloud.stampNs)) return;
           const previous = this.clouds[topic];
           this.clouds[topic] = cloud;
           if (previous) {
@@ -389,7 +453,8 @@ export class LiveRobotDataSource implements RobotDataSource {
           break;
         }
         case PATH_TYPE: {
-          const { path, summary: decoded } = decodePath(payload);
+          const { path, summary: decoded } = decodePath(payload, this.simulation ? GO2_SIM_SCENE.pathMaxPoints : undefined);
+          if (this.aheadOfSimulationClock(path.stampNs)) return;
           const stamp = path.stampNs ?? 0n;
           const previousStamp = this.paths[topic]?.stampNs ?? 0n;
           if (topic !== A2W_TOPICS.trajectory && stamp > 0n && previousStamp > stamp) return;
@@ -429,9 +494,10 @@ export class LiveRobotDataSource implements RobotDataSource {
         }
         case ODOM_TYPE: {
           const odom = decodeOdometry(payload);
+          if (this.simulation && this.aheadOfSimulationClock(stampNs(odom.header.stamp))) return;
           const { position, orientation } = odom.pose.pose;
           const { linear, angular } = odom.twist.twist;
-          if (topic === BASE_ODOM || !this.catalog.some((item) => item.topic === BASE_ODOM && isCompatible(item))) {
+          if (this.simulation || topic === BASE_ODOM || !this.hasBaseOdometry()) {
             this.pose = { x: position.x, y: position.y, yawRad: yawFromQuaternion(orientation), frameId: odom.header.frame_id };
             this.twist = { vx: linear.x, vy: linear.y, wz: angular.z };
             for (const cb of this.poseSubscribers) cb(this.pose, this.twist);
@@ -442,21 +508,41 @@ export class LiveRobotDataSource implements RobotDataSource {
         }
       }
     } catch (error) {
-      this.decoderErrors.set(topic, error instanceof Error ? error.message : 'ROS 2 消息无效');
+      const message = error instanceof Error ? error.message : 'ROS 2 消息无效';
+      this.recordDecoderError(topic, message);
       return;
     }
-    this.decoderErrors.delete(topic);
+    const recovered = this.decoderErrors.delete(topic);
     const previous = this.received.get(topic);
-    const publish = !previous || now - previous.sinceUpdate >= A2W_LIVE_CONFIG.inspectorIntervalMs;
+    const publish = !previous || now - previous.sinceUpdate >= this.config.inspectorIntervalMs;
     const hz = previous ? (previous.hz * 0.8 + 0.2 * (1000 / Math.max(1, now - previous.now))) : 0;
     this.received.set(topic, { now, sinceUpdate: publish ? now : previous.sinceUpdate, hz, frameId, note, summary });
     if (publish) for (const listener of this.topicSubscribers.get(topic) ?? []) listener(summary);
     const isTransformUpdate = channel.schemaName === TF_TYPE || channel.schemaName === ALIGNMENT_TYPE;
-    if (!previous || previous.note !== note ||
+    if (!previous || previous.note !== note || (this.simulation && recovered) ||
         (isTransformUpdate && this.frameSignature(now) !== this.lastFrameSignature)) this.refreshTopics();
   }
 
+  private recordDecoderError(topic: string, message: string) {
+    if (this.decoderErrors.get(topic) === message) return;
+    this.decoderErrors.set(topic, message);
+    if (this.simulation) this.refreshTopics();
+  }
+
+  private checkA2wBodyStamp(edges: ReturnType<typeof decodeTf>) {
+    for (const edge of edges) {
+      if (edge.parentFrame !== 'camera_init' || edge.childFrame !== 'body' || edge.stampNs === undefined) continue;
+      if (this.bodyStamp !== undefined && this.bodyStamp - edge.stampNs > A2W_LIVE_CONFIG.clockRewindNs) {
+        this.resetScene();
+        this.syncTopics(STATIC_TF);
+        this.syncTopics();
+      }
+      if (this.bodyStamp === undefined || edge.stampNs > this.bodyStamp) this.bodyStamp = edge.stampNs;
+    }
+  }
+
   private isAligned(now: number) {
+    if (this.simulation) return true;
     const expectsLocalizer = this.catalog.some((channel) => channel.topic === ALIGNMENT) || this.alignment !== undefined;
     return !expectsLocalizer || (this.alignment?.state === 4 && now < this.alignmentExpiry);
   }
@@ -481,13 +567,24 @@ export class LiveRobotDataSource implements RobotDataSource {
     this.clearLocal();
   }
 
-  private resetScene() {
+  private resetScene(preserveStaticTf = false) {
+    this.sceneEpoch++;
     this.clouds = {};
     this.paths = {};
+    const staticSample = preserveStaticTf ? this.received.get(STATIC_TF) : undefined;
     this.received.clear();
     this.decoderErrors.clear();
-    this.frames.clear();
     this.knownFrames.clear();
+    if (preserveStaticTf) {
+      this.frames.clearDynamic();
+      if (staticSample) this.received.set(STATIC_TF, staticSample);
+      for (const { parentFrame, childFrame } of this.frames.getEdges(performance.now())) {
+        this.knownFrames.add(parentFrame);
+        this.knownFrames.add(childFrame);
+      }
+    } else {
+      this.frames.clear();
+    }
     this.cloudBuffers.clear();
     this.bodyStamp = undefined;
     this.alignment = undefined;
@@ -498,7 +595,10 @@ export class LiveRobotDataSource implements RobotDataSource {
     this.pose = INITIAL_POSE;
     this.twist = ZERO_TWIST;
     for (const cb of this.poseSubscribers) cb(this.pose, this.twist);
-    for (const listeners of this.topicSubscribers.values()) for (const cb of listeners) cb(null);
+    for (const [topic, listeners] of this.topicSubscribers) {
+      if (preserveStaticTf && topic === STATIC_TF) continue;
+      for (const cb of listeners) cb(null);
+    }
   }
 
   private abortMaps() {
@@ -510,7 +610,7 @@ export class LiveRobotDataSource implements RobotDataSource {
   }
 
   private ensureMaps() {
-    if (this.status !== 'connected' || this.mapLoaded || this.mapRequest ||
+    if (this.simulation || this.status !== 'connected' || this.mapLoaded || this.mapRequest ||
       !ASSETS.some((topic) => this.layerTopics.has(topic))) return;
     const controller = new AbortController();
     this.mapRequest = controller;
@@ -543,24 +643,30 @@ export class LiveRobotDataSource implements RobotDataSource {
 
   private refreshTopics() {
     const now = performance.now();
-    const named = new Map(this.catalog.map((channel) => [channel.topic, channel]));
-    const topics = [...new Set([...Object.keys(EXPECTED), ...named.keys()])];
+    const named = new Map<string, FoxgloveChannel>();
+    for (const channel of this.catalog) {
+      const prior = named.get(channel.topic);
+      if (this.simulation && prior && this.isCompatible(prior)) continue;
+      named.set(channel.topic, channel);
+    }
+    const topics = [...new Set([...Object.keys(this.topicTypes), ...named.keys()])];
     const next: TopicMeta[] = topics.map((name) => {
       const channel = named.get(name);
       const sample = this.received.get(name);
-      const messageType = channel?.schemaName ?? EXPECTED[name];
+      const messageType = channel?.schemaName ?? this.topicTypes[name];
       const decoderError = this.decoderErrors.get(name);
       const elapsed = now - (sample?.now ?? 0);
-      const expired = name === A2W_TOPICS.scan ? now >= this.localExpiresAt : !STATIC_TOPICS.has(name) &&
-        messageType !== PATH_TYPE && elapsed > A2W_LIVE_CONFIG.streamTimeoutMs;
-      if (channel && !isCompatible(channel)) {
+      const expired = name === A2W_TOPICS.scan ? now >= this.localExpiresAt : !this.staticTopics.has(name) &&
+        (this.simulation || messageType !== PATH_TYPE) && elapsed > this.config.streamTimeoutMs;
+      if (channel && !this.isCompatible(channel)) {
         return { name, messageType, status: 'type_mismatch', hz: 0, note: '频道编码或 ROS 消息类型不兼容' };
       }
       return {
         name, messageType, frameId: sample?.frameId,
-        hz: !expired && sample && elapsed <= A2W_LIVE_CONFIG.streamTimeoutMs ? Math.round(sample.hz * 10) / 10 : 0,
+        hz: !expired && sample && elapsed <= this.config.streamTimeoutMs ? Math.round(sample.hz * 10) / 10 : 0,
         status: sample && !expired && !decoderError ? 'active' : 'no_data',
-        note: decoderError ?? (!channel ? '网关未发现该话题' : sample && expired ? '数据已过期' : sample?.note ?? (sample ? undefined : '等待消息')),
+        note: decoderError ?? (!channel ? '网关未发现该话题' : sample && expired ? '数据已过期' :
+          sample?.note ?? (sample ? undefined : this.simulation ? '等待仿真数据' : '等待消息')),
       };
     });
     next.push(...this.mapTopics);

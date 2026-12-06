@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, type RefObject } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
-import { A2W_SCENE } from '@/config/a2wViewportConfig';
 import { SCENE_THEME } from '@/config/themeConfig';
 import type { RobotDataSource, SceneSnapshot, TfLayerConfig } from '@/data/contracts';
 
@@ -14,13 +13,14 @@ interface FrameAxesProps {
   axisLength: number;
   showLabel: boolean;
   order: number;
+  labelOffsets: readonly (readonly number[])[];
   resolve: TransformLookup;
 }
 
-function FrameAxes({ name, fixedFrame, axisLength, showLabel, order, resolve }: FrameAxesProps) {
+function FrameAxes({ name, fixedFrame, axisLength, showLabel, order, labelOffsets, resolve }: FrameAxesProps) {
   const group = useRef<THREE.Group>(null);
   const label = useRef<HTMLSpanElement>(null);
-  const [labelX, labelY] = A2W_SCENE.labelOffsets[order % A2W_SCENE.labelOffsets.length];
+  const [labelX, labelY] = labelOffsets[order % labelOffsets.length];
   const axes = useMemo(() => {
     const helper = new THREE.AxesHelper(axisLength);
     return helper.setColors(SCENE_THEME.axisX, SCENE_THEME.axisY, SCENE_THEME.axisZ);
@@ -60,10 +60,12 @@ interface LiveTfProps {
   fixedFrame: string;
   scene: RefObject<SceneSnapshot>;
   resolve: TransformLookup;
+  keyFrames: readonly string[];
+  labelOffsets: readonly (readonly number[])[];
 }
 
-export function LiveTf({ layer, fixedFrame, scene, resolve }: LiveTfProps) {
-  const frames = layer.frameWhitelist ?? A2W_SCENE.keyFrames;
+export function LiveTf({ layer, fixedFrame, scene, resolve, keyFrames, labelOffsets }: LiveTfProps) {
+  const frames = layer.frameWhitelist ?? keyFrames;
   const geometry = useMemo(() => {
     const buffer = new THREE.BufferGeometry();
     buffer.setAttribute('position', new THREE.BufferAttribute(new Float32Array(frames.length * 6), 3)
@@ -101,7 +103,7 @@ export function LiveTf({ layer, fixedFrame, scene, resolve }: LiveTfProps) {
       </lineSegments>
       {frames.map((name, index) => (
         <FrameAxes key={name} name={name} fixedFrame={fixedFrame} order={index}
-          axisLength={layer.axisLength} showLabel={layer.showLabels} resolve={resolve} />
+          axisLength={layer.axisLength} showLabel={layer.showLabels} labelOffsets={labelOffsets} resolve={resolve} />
       ))}
     </>
   );

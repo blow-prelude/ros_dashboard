@@ -8,7 +8,6 @@ import {
   Pause,
   Play,
   Route,
-  Save,
   Target,
 } from 'lucide-react';
 import { useUiStore } from '@/app/uiStore';
@@ -25,6 +24,7 @@ export function TaskPanel() {
 }
 
 function ReadOnlyTaskPanel() {
+  const source = useDataSource();
   const layoutTier = useUiStore((s) => s.layoutTier);
   const setTaskPanelOpen = useUiStore((s) => s.setTaskPanelOpen);
   const setActiveDrawer = useUiStore((s) => s.setActiveDrawer);
@@ -38,8 +38,9 @@ function ReadOnlyTaskPanel() {
         </button>
       </div>
       <div className="wb-panel-body">
-        <p className="wb-hint">A2W 会话仅显示图层，建图、初始位姿与导航控制由机器人端执行。</p>
-        <button type="button" className="wb-btn" disabled><Save size={14} />保存地图</button>
+        <p className="wb-hint">{source.liveProfile === 'go2_sim'
+          ? '仿真会话只读。建图和运动控制由仿真工作空间执行。'
+          : '只读会话仅显示图层。建图、初始位姿与导航控制由机器人端执行。'}</p>
       </div>
     </section>
   );
@@ -350,15 +351,6 @@ function DemoTaskPanel() {
             >
               <Play size={13} />
               开始建图
-            </button>
-            <button
-              type="button"
-              className="wb-btn"
-              disabled={!caps?.canSaveMap}
-              title={caps?.disabledReasons.saveMap ?? PHASE_NOTICES.saveMapDisabledReason}
-            >
-              <Save size={13} />
-              保存地图
             </button>
           </div>
 

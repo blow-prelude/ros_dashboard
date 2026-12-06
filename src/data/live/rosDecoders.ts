@@ -3,10 +3,15 @@ import type { PathData, PointCloudData, Quaternion, Ros2OdometryMessage, TfEdge 
 import { CdrReader } from './cdr';
 
 const MAX_PATH_POINTS = 10_000;
+const MAX_RAW_PATH_POSES = 300_000;
 const MAX_MARKER_POINTS = 100_000;
 
-function stampNs(stamp: { sec: number; nanosec: number }): bigint {
+export function stampNs(stamp: { sec: number; nanosec: number }): bigint {
   return BigInt(stamp.sec) * 1_000_000_000n + BigInt(stamp.nanosec);
+}
+
+export function decodeClock(payload: Uint8Array) {
+  return { clock: new CdrReader(payload).stamp() };
 }
 
 function vector(reader: CdrReader): [number, number, number] {
@@ -178,12 +183,17 @@ export function decodePointCloud(
   };
 }
 
-export function decodePath(payload: Uint8Array) {
+export function decodePath(payload: Uint8Array, simulationMaxPoints?: number) {
   const reader = new CdrReader(payload);
   const header = reader.header();
-  const count = reader.count(300_000, 66);
+  const monotonicSuffix = simulationMaxPoints !== undefined;
+  const count = reader.count(MAX_RAW_PATH_POSES, 66,
+    monotonicSuffix ? `Path 位姿数量超过上限（${MAX_RAW_PATH_POSES}）` : undefined);
   const points: [number, number, number][] = [];
-  const stride = Math.max(1, Math.ceil(count / MAX_PATH_POINTS));
+  const maxPoints = simulationMaxPoints ?? MAX_PATH_POINTS;
+  let stride = monotonicSuffix ? 1 : Math.max(1, Math.ceil(count / maxPoints));
+  let suffixStart = 0;
+  let latestPoseStamp = 0n;
   for (let i = 0; i < count; i++) {
     const poseHeader = reader.header();
     const point = vector(reader);
@@ -191,10 +201,33 @@ export function decodePath(payload: Uint8Array) {
     if ((poseHeader.frame_id && poseHeader.frame_id !== header.frame_id) || !point.every(Number.isFinite)) {
       throw new Error('Path 位姿坐标系或位置无效');
     }
-    if (i % stride === 0 || i === count - 1) points.push(point);
+    if (monotonicSuffix) {
+      const poseStamp = stampNs(poseHeader.stamp);
+      if (poseStamp !== 0n) {
+        if (poseStamp < latestPoseStamp) {
+          points.length = 0;
+          stride = 1;
+          suffixStart = i;
+        }
+        latestPoseStamp = poseStamp;
+      }
+    }
+    const offset = i - suffixStart;
+    if (monotonicSuffix && offset % stride === 0 && points.length === maxPoints) {
+      // Compact in place so the current suffix keeps its own display budget.
+      const retained = Math.ceil(points.length / 2);
+      for (let j = 1; j < retained; j++) points[j] = points[j * 2];
+      points.length = retained;
+      stride *= 2;
+    }
+    if (offset % stride === 0 || i === count - 1) {
+      if (monotonicSuffix && points.length === maxPoints) points.pop();
+      points.push(point);
+    }
   }
   if (count > 0 && !header.frame_id) throw new Error('Path 缺少坐标系');
-  const path: PathData = { frameId: header.frame_id, stampNs: stampNs(header.stamp), points };
+  const headerStamp = stampNs(header.stamp);
+  const path: PathData = { frameId: header.frame_id, stampNs: headerStamp || latestPoseStamp, points };
   return { path, summary: { header, poses_count: count, poses: points.slice(0, 5).map(xyz) } };
 }
 

@@ -1,4 +1,5 @@
 import { Quaternion, Vector3 } from 'three';
+import { LIVE_PROFILES } from '@/config/presetRegistry';
 import type { PointCloudData, RobotDataSource, Transform3D } from '@/data/contracts';
 
 const identity: Transform3D = {
@@ -7,6 +8,11 @@ const identity: Transform3D = {
 };
 
 type TransformLookup = NonNullable<RobotDataSource['getLiveTransform']>;
+
+interface CloudFrames {
+  worldFrame: string;
+  movingFrames: readonly string[];
+}
 
 function quaternion({ x, y, z, w }: Transform3D['rotation']): Quaternion {
   return new Quaternion(x, y, z, w);
@@ -28,11 +34,12 @@ export function getCloudTransforms(
   fixedFrame: string,
   sourceFrame: string,
   stampNs?: bigint,
+  frames: CloudFrames = LIVE_PROFILES.a2w,
 ): { fixed: Transform3D; height: Transform3D } | undefined {
   // FAST-LIO exposes the registered scan in either the stable odometry frame or the moving body.
-  const fromBody = sourceFrame === 'body' || sourceFrame === 'base';
+  const fromBody = frames.movingFrames.includes(sourceFrame);
   if (fromBody && stampNs === undefined) return undefined;
-  const referenceFrame = fromBody ? 'camera_init' : sourceFrame;
+  const referenceFrame = fromBody ? frames.worldFrame : sourceFrame;
   const reference = fromBody ? resolve(referenceFrame, sourceFrame, stampNs) : identity;
   const fixed = fixedFrame === referenceFrame ? identity : resolve(fixedFrame, referenceFrame);
   if (!reference || !fixed) return undefined;

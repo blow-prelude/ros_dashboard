@@ -58,14 +58,28 @@ function interpolate(a: TfEdge, b: TfEdge, fraction: number): Transform3D {
 }
 
 interface Track { recent: TfEdge[]; receivedAt: number }
-const isMapAlignment = (edge: TfEdge) =>
-  (edge.parentFrame === 'map' && edge.childFrame === 'camera_init') ||
-  (edge.childFrame === 'map' && edge.parentFrame === 'camera_init');
+
+interface TfPolicy {
+  worldFrame: string;
+  robotTfTimeoutMs: number;
+  mapAlignmentTfTimeoutMs: number;
+  tfInterpolationSpanNs: bigint;
+}
+
+const a2wTfPolicy: TfPolicy = { ...A2W_LIVE_CONFIG, worldFrame: 'camera_init' };
 
 export class TfBuffer {
   private readonly tracks = new Map<string, Track>();
 
+  constructor(private readonly policy: TfPolicy = a2wTfPolicy) {}
+
   clear() { this.tracks.clear(); }
+
+  clearDynamic() {
+    for (const [key, { recent }] of this.tracks) {
+      if (!recent[0].isStatic) this.tracks.delete(key);
+    }
+  }
 
   ingest(edges: readonly TfEdge[], receivedAt: number) {
     for (const edge of edges) {
@@ -88,8 +102,9 @@ export class TfBuffer {
     const result: Track[] = [];
     for (const track of this.tracks.values()) {
       const edge = track.recent[track.recent.length - 1];
-      if (isMapAlignment(edge) && !alignmentCurrent) continue;
-      const threshold = isMapAlignment(edge) ? A2W_LIVE_CONFIG.mapAlignmentTfTimeoutMs : A2W_LIVE_CONFIG.robotTfTimeoutMs;
+      const mapAlignment = this.isMapAlignment(edge);
+      if (mapAlignment && !alignmentCurrent) continue;
+      const threshold = mapAlignment ? this.policy.mapAlignmentTfTimeoutMs : this.policy.robotTfTimeoutMs;
       if (edge.isStatic || now - track.receivedAt <= threshold) result.push(track);
     }
     return result;
@@ -146,9 +161,14 @@ export class TfBuffer {
     return undefined;
   }
 
+  private isMapAlignment({ parentFrame, childFrame }: TfEdge) {
+    return (parentFrame === 'map' && childFrame === this.policy.worldFrame) ||
+      (childFrame === 'map' && parentFrame === this.policy.worldFrame);
+  }
+
   private transformAt(track: Track, stamp: bigint | undefined) {
     const latest = track.recent[track.recent.length - 1];
-    if (stamp === undefined || latest.isStatic || isMapAlignment(latest)) return fromEdge(latest);
+    if (stamp === undefined || latest.isStatic || this.isMapAlignment(latest)) return fromEdge(latest);
     const index = track.recent.findIndex((edge) => edge.stampNs !== undefined && edge.stampNs >= stamp);
     if (index < 0) return undefined;
     const upper = track.recent[index];
@@ -156,7 +176,7 @@ export class TfBuffer {
     const lower = track.recent[index - 1];
     if (!lower || lower.stampNs === undefined || upper.stampNs === undefined) return undefined;
     const span = upper.stampNs - lower.stampNs;
-    if (span > A2W_LIVE_CONFIG.tfInterpolationSpanNs) return undefined;
+    if (span > this.policy.tfInterpolationSpanNs) return undefined;
     return interpolate(lower, upper, Number(stamp - lower.stampNs) / Number(span));
   }
 }

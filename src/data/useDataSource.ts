@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useSyncExternalStore } from 'react';
-import type { DataMode, RobotDataSource } from '@/data/contracts';
+import type { LiveProfileId, RobotDataSource } from '@/data/contracts';
+import type { LocalMapSource } from '@/data/maps/localMapSource';
+export type { LocalMap } from '@/data/maps/localMapSource';
 
 export const DataSourceContext = createContext<RobotDataSource | null>(null);
 
@@ -11,10 +13,24 @@ export function useDataSource(): RobotDataSource {
   return ctx;
 }
 
-export const DataModeContext = createContext<((mode: DataMode) => void) | null>(null);
+export type ConnectionTarget = 'mock' | LiveProfileId;
 
-export function useDataModeSwitch() {
-  return useContext(DataModeContext);
+export const ConnectionTargetContext = createContext<((target: ConnectionTarget) => void) | null>(null);
+export const LocalMapContext = createContext<LocalMapSource | null>(null);
+
+export function useConnectionTargetSwitch() {
+  return useContext(ConnectionTargetContext);
+}
+
+export function useLocalMapSource() {
+  const source = useContext(LocalMapContext);
+  if (!source) throw new Error('useLocalMapSource must be used within a DataSourceProvider');
+  return source;
+}
+
+export function useLocalMapSnapshot() {
+  const source = useLocalMapSource();
+  return useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
 }
 
 export function useSourceTopics() {

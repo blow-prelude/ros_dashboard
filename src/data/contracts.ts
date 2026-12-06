@@ -4,9 +4,10 @@
  */
 
 export type DataMode = 'mock' | 'live';
+export type LiveProfileId = 'a2w' | 'go2_sim';
 export type ConnectionStatus = 'connected' | 'disconnected';
 export type ChassisType = 'differential' | 'omnidirectional';
-export type FixedFrameId = 'map' | 'odom' | 'base_link' | 'camera_init' | 'body' | 'base';
+export type FixedFrameId = 'map' | 'odom' | 'base_link' | 'camera_init' | 'body' | 'base' | 'lidar';
 
 export interface RobotCapabilities {
   canTeleop: boolean;
@@ -290,6 +291,7 @@ export interface ManualConnectionDraft {
 
 export interface RobotDataSource {
   readonly mode: DataMode;
+  readonly liveProfile?: LiveProfileId;
   listDevices(): readonly DeviceProfile[];
   connect(deviceId: string): boolean;
   disconnect(): void;
@@ -305,6 +307,7 @@ export interface RobotDataSource {
   setLayerTopics?(topics: readonly string[]): void;
   getLiveTransform?(target: string, source: string, stampNs?: bigint): Transform3D | undefined;
   getLiveFrameStatus?(target: string, frame: string): 'online' | 'unpublished' | 'unavailable';
+  getLiveSceneEpoch?(): number;
   subscribeTopics?(notify: () => void): () => void;
   getConnectionMessage?(): string;
   reloadMap?(): void;

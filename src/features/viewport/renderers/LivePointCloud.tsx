@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, type RefObject } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { A2W_SCENE } from '@/config/a2wViewportConfig';
+import { LIVE_PROFILES } from '@/config/presetRegistry';
 import { SCENE_THEME } from '@/config/themeConfig';
 import type { PointCloudData, PointCloudLayerConfig, RobotDataSource, SceneSnapshot, Transform3D } from '@/data/contracts';
 import { getCloudDrawRange, getCloudTransforms, PointCloudHistory } from '../liveSceneMath';
@@ -90,11 +90,12 @@ function setSampleRange(
   data: Float32Array,
   offset: number,
   count: number,
+  sampleBudget: number,
   plane?: THREE.Vector4,
 ): void {
   let min = Infinity;
   let max = -Infinity;
-  const stride = Math.max(1, Math.ceil(count / A2W_SCENE.colorSampleBudget));
+  const stride = Math.max(1, Math.ceil(count / sampleBudget));
   for (let index = offset; index < offset + count; index += stride) {
     const at = index * 3;
     const value = plane ? plane.x * data[at] + plane.y * data[at + 1] + plane.z * data[at + 2] + plane.w
@@ -108,22 +109,28 @@ function setSampleRange(
 interface LivePointCloudProps {
   layer: PointCloudLayerConfig;
   fixedFrame: string;
-  scene: RefObject<SceneSnapshot>;
+  scene: RefObject<Pick<SceneSnapshot, 'pointClouds'>>;
   resolve: NonNullable<RobotDataSource['getLiveTransform']>;
+  profile?: typeof LIVE_PROFILES[keyof typeof LIVE_PROFILES];
+  active?: boolean;
+  epoch?: RefObject<number>;
 }
 
-export function LivePointCloud({ layer, fixedFrame, scene, resolve }: LivePointCloudProps) {
+export function LivePointCloud({
+  layer, fixedFrame, scene, resolve, profile = LIVE_PROFILES.a2w, active = true, epoch,
+}: LivePointCloudProps) {
   const pointsRef = useRef<THREE.Points>(null);
   const renderedCloud = useRef<PointCloudData>();
   const lastCloud = useRef<PointCloudData>();
   const worldHeight = useRef(new THREE.Vector4());
   const renderMode = useRef('');
   const previousSlice = useRef<number>();
+  const previousEpoch = useRef<number>();
   const material = useMemo(createMaterial, []);
   const history = useMemo(() => {
-    const { maxPoints, voxelSize, samplesPerScan } = A2W_SCENE.accumulation;
+    const { maxPoints, voxelSize, samplesPerScan } = profile.scene.accumulation;
     return new PointCloudHistory(maxPoints, voxelSize, samplesPerScan);
-  }, []);
+  }, [profile]);
   const decaySeconds = layer.decaySec ?? 0;
 
   useEffect(() => {
@@ -143,17 +150,25 @@ export function LivePointCloud({ layer, fixedFrame, scene, resolve }: LivePointC
   useFrame(({ gl, clock }) => {
     const points = pointsRef.current;
     if (!points) return;
+    if (previousEpoch.current !== epoch?.current) {
+      previousEpoch.current = epoch?.current ?? undefined;
+      history.clear();
+      lastCloud.current = undefined;
+      renderedCloud.current = undefined;
+    }
     const cloud = scene.current?.pointClouds[layer.topic];
+    const now = clock.elapsedTime * 1000;
+    const historyStart = now - decaySeconds * 1000;
+    const preview = decaySeconds > 0 && layer.topic === profile.accumulationTopic;
     if (!cloud?.pointCount) {
       points.visible = false;
-      history.clear();
+      if (preview && profile.preserveHistoryDuringStall) history.expire(historyStart);
+      else history.clear();
       lastCloud.current = undefined;
       renderedCloud.current = undefined;
       return;
     }
-    const transforms = getCloudTransforms(resolve, fixedFrame, cloud.frameId, cloud.stampNs);
-    const accumulate = decaySeconds > 0 && cloud.frameId === 'camera_init' && !cloud.slices;
-    const now = clock.elapsedTime * 1000;
+    const accumulate = preview && cloud.frameId === profile.worldFrame && !cloud.slices;
     const newScan = cloud !== lastCloud.current;
     let historyChanged = false;
     if (accumulate) {
@@ -165,11 +180,17 @@ export function LivePointCloud({ layer, fixedFrame, scene, resolve }: LivePointC
         history.add(cloud.positions, cloud.pointCount, now);
         historyChanged = true;
       }
-      historyChanged = history.expire(now - decaySeconds * 1000) || historyChanged;
+      historyChanged = history.expire(historyStart) || historyChanged;
     } else {
       history.clear();
     }
     lastCloud.current = cloud;
+    if (!active) {
+      points.visible = false;
+      if (historyChanged) renderedCloud.current = undefined;
+      return;
+    }
+    const transforms = getCloudTransforms(resolve, fixedFrame, cloud.frameId, cloud.stampNs, profile);
     if (!transforms) {
       points.visible = false;
       if (historyChanged) renderedCloud.current = undefined;
@@ -221,7 +242,8 @@ export function LivePointCloud({ layer, fixedFrame, scene, resolve }: LivePointC
     if (height) {
       setHeightPlane(plane, transforms.height);
       if (uploads || modeChanged || sliceChanged || !worldHeight.current.equals(plane)) {
-        setSampleRange(uniforms.valueRange.value, position.array as Float32Array, start, count, plane);
+        setSampleRange(uniforms.valueRange.value, position.array as Float32Array, start, count,
+          profile.scene.colorSampleBudget, plane);
         worldHeight.current.copy(plane);
       }
     }
@@ -233,7 +255,7 @@ export function LivePointCloud({ layer, fixedFrame, scene, resolve }: LivePointC
       if (cloud.scalarRange) {
         uniforms.valueRange.value.set(...cloud.scalarRange);
       } else {
-        setSampleRange(uniforms.valueRange.value, cloud.scalars, start, count);
+        setSampleRange(uniforms.valueRange.value, cloud.scalars, start, count, profile.scene.colorSampleBudget);
       }
     }
     renderMode.current = mode;

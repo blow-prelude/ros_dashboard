@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { useUiStore } from '@/app/uiStore';
 import { MockRobotDataSource } from '@/data/mockSource';
+import type { RobotDataSource } from '@/data/contracts';
 import { DEFAULT_TELEOP_SETTINGS } from '@/features/teleop/teleopConfig';
 import { createDefaultLayers } from '@/features/layers/layerConfig';
 
@@ -29,16 +30,23 @@ describe('Workbench Phase 1 integration', () => {
     });
   });
 
-  it('keeps "保存地图" unified solely in TaskPanel and separates PiP video from 3D image projection layer', () => {
+  it('keeps the disabled map save in the scene menu and separates PiP from image projection', async () => {
+    const user = userEvent.setup();
     const source = new MockRobotDataSource('rover-01');
     render(<App dataSource={source} />);
 
     const toolbar = screen.getByRole('toolbar', { name: '场景视角与选点工具栏' });
-    expect(within(toolbar).queryByText('保存地图')).toBeNull();
-
     const taskPanel = screen.getByRole('region', { name: '任务控制栏' });
-    const saveMapBtn = within(taskPanel).getByRole('button', { name: /保存地图/ });
-    expect(saveMapBtn).toBeDisabled();
+    const mapTools = within(toolbar).getByRole('button', { name: '地图工具' });
+    await user.click(mapTools);
+    expect(within(toolbar).getByRole('button', { name: /保存地图/ })).toBeDisabled();
+    expect(within(toolbar).getByRole('button', { name: '加载地图' })).toBeEnabled();
+    expect(within(taskPanel).queryByRole('button', { name: /保存地图/ })).toBeNull();
+    const picker = within(toolbar).getByLabelText('选择本地地图文件');
+    expect(picker).toHaveAttribute('multiple');
+    expect(picker).toHaveAttribute('accept', '.pcd,.pickle');
+    await user.keyboard('{Escape}');
+    expect(mapTools).toHaveFocus();
 
     // PiP camera & calibrated-only 3D image layer coexist with distinct responsibilities
     expect(screen.getByLabelText('视频画中画监看窗口')).toBeInTheDocument();
@@ -121,7 +129,6 @@ describe('Workbench Phase 1 integration', () => {
     expect(subscribeLayers).toHaveBeenLastCalledWith(['/fast_lio/cloud_registered', '/path']);
     expect(screen.getByRole('button', { name: '设置初始位姿' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '导航目标点' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: '保存地图' })).toBeDisabled();
 
     await user.click(screen.getByLabelText('切换图层 FAST-LIO 去畸变点云 显隐'));
     expect(subscribeLayers).toHaveBeenLastCalledWith(['/path']);
@@ -136,6 +143,50 @@ describe('Workbench Phase 1 integration', () => {
 
     await user.selectOptions(presets, 'default');
     expect(screen.getByLabelText('切换图层 点云 显隐')).toBeChecked();
+    source.dispose();
+  });
+
+  it('offers the Go2 gateway and restores its own topic and fixed-frame preferences', async () => {
+    const user = userEvent.setup();
+    const mock = new MockRobotDataSource('rover-01');
+    const subscribeLayers = vi.fn();
+    const source = Object.assign(mock, { setLayerTopics: subscribeLayers });
+    render(<App dataSource={source} />);
+
+    const presets = screen.getByLabelText('配置预设');
+    await user.selectOptions(presets, 'go2_sim_mapping');
+    expect(screen.getByLabelText('固定坐标系')).toHaveValue('lidar');
+    expect(subscribeLayers).toHaveBeenLastCalledWith(['/fastlio2/world_cloud', '/fastlio2/lio_path']);
+    expect(screen.getByText('等待仿真数据')).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText('固定坐标系'), 'map');
+    await user.selectOptions(presets, 'a2w_mapping');
+    expect(screen.getByLabelText('固定坐标系')).toHaveValue('camera_init');
+    await user.selectOptions(presets, 'go2_sim_mapping');
+    expect(screen.getByLabelText('固定坐标系')).toHaveValue('map');
+
+    await user.click(screen.getByRole('button', { name: /连接管理/ }));
+    expect(screen.getByRole('button', { name: /连接 Go2 \/ Go2w 仿真网关/ })).toBeInTheDocument();
+    source.dispose();
+  });
+
+  it('labels the Go2 gateway as a simulation and summarizes its actual active topic', () => {
+    const mock = new MockRobotDataSource('rover-01');
+    const topics = [{
+      name: '/fastlio2/world_cloud',
+      messageType: 'sensor_msgs/msg/PointCloud2',
+      status: 'active' as const,
+      hz: 9.6,
+    }];
+    const source = Object.assign<RobotDataSource, Partial<RobotDataSource>>(mock, {
+      mode: 'live', liveProfile: 'go2_sim', getTopics: () => topics,
+    });
+    useUiStore.getState().setPresetId('go2_sim_mapping');
+    render(<App dataSource={source} />);
+    const inspector = screen.getByRole('button', { name: '展开话题与数据检查器' });
+    expect(within(inspector).getByText('1 个话题 · 仿真')).toBeInTheDocument();
+    expect(within(inspector).getByText(/\/fastlio2\/world_cloud \(9.6 Hz\)/)).toBeInTheDocument();
+    expect(within(inspector).queryByText(/活跃示例/)).toBeNull();
+    expect(screen.getByRole('contentinfo')).toHaveTextContent('仿真 · 只读');
     source.dispose();
   });
 

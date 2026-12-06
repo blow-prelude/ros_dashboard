@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import type { DataMode, RobotDataSource } from '@/data/contracts';
+import type { RobotDataSource } from '@/data/contracts';
 import { MockRobotDataSource } from '@/data/mockSource';
-import { DataSourceContext, DataModeContext } from '@/data/useDataSource';
+import { LocalMapSource } from '@/data/maps/localMapSource';
+import { ConnectionTargetContext, DataSourceContext, LocalMapContext, type ConnectionTarget } from '@/data/useDataSource';
 
 export interface DataSourceProviderProps {
   source?: RobotDataSource;
@@ -9,29 +10,32 @@ export interface DataSourceProviderProps {
 }
 
 export function DataSourceProvider({ source, children }: DataSourceProviderProps) {
-  const [mode, setMode] = useState<DataMode>('mock');
+  const [target, setTarget] = useState<ConnectionTarget>('mock');
   const [internalSource, setInternalSource] = useState<RobotDataSource | null>(null);
+  const [localMaps] = useState(() => new LocalMapSource());
+
+  useEffect(() => () => localMaps.dispose(), [localMaps]);
 
   useEffect(() => {
     if (source) return;
     let cancelled = false;
     let owned: RobotDataSource | undefined;
 
-    if (mode === 'mock') {
+    if (target === 'mock') {
       owned = new MockRobotDataSource();
       setInternalSource(owned);
     } else {
       void import('@/data/live/liveSource').then(({ LiveRobotDataSource }) => {
         if (cancelled) return;
-        const live = new LiveRobotDataSource();
+        const live = new LiveRobotDataSource({ profile: target });
         owned = live;
         const [device] = live.listDevices();
         if (device) live.connect(device.id);
         setInternalSource(live);
       }).catch((error: unknown) => {
         if (cancelled) return;
-        console.error('A2W 数据源加载失败', error);
-        setMode('mock');
+        console.error('只读数据源加载失败', error);
+        setTarget('mock');
       });
     }
 
@@ -39,14 +43,16 @@ export function DataSourceProvider({ source, children }: DataSourceProviderProps
       cancelled = true;
       owned?.dispose();
     };
-  }, [mode, source]);
+  }, [target, source]);
 
   const activeSource = source ?? internalSource;
   if (!activeSource) return null;
 
   return (
-    <DataModeContext.Provider value={source ? null : setMode}>
-      <DataSourceContext.Provider value={activeSource}>{children}</DataSourceContext.Provider>
-    </DataModeContext.Provider>
+    <ConnectionTargetContext.Provider value={source ? null : setTarget}>
+      <DataSourceContext.Provider value={activeSource}>
+        <LocalMapContext.Provider value={localMaps}>{children}</LocalMapContext.Provider>
+      </DataSourceContext.Provider>
+    </ConnectionTargetContext.Provider>
   );
 }

@@ -15,10 +15,12 @@ import { AlertTriangle, Crosshair, Map as MapIcon, MapPin, Minus, Plus, Target }
 import { useUiStore } from '@/app/uiStore';
 import { SCENE_THEME } from '@/config/themeConfig';
 import { CAMERA_PRESETS, LAYER_Z_OFFSETS } from '@/config/workbenchConfig';
-import { A2W_CAMERA_PRESETS } from '@/config/a2wViewportConfig';
-import { A2W_PRESETS } from '@/config/unitreeA2wConfig';
+import { LOCAL_MAP_VIEW } from '@/config/localMapViewConfig';
+import { LOCAL_MAP_FRAME } from '@/config/mapImportConfig';
+import { LIVE_PROFILES, WORKBENCH_PRESETS } from '@/config/presetRegistry';
 import type {
   CostmapLayerConfig,
+  LiveProfileId,
   OccupancyMapLayerConfig,
   PathLayerConfig,
   PointCloudLayerConfig,
@@ -27,7 +29,7 @@ import type {
   SceneSnapshot,
   TfLayerConfig,
 } from '@/data/contracts';
-import { useDataSource } from '@/data/useDataSource';
+import { useDataSource, useLocalMapSnapshot, type LocalMap } from '@/data/useDataSource';
 import { useDeviceStatus } from '@/features/connection/useDeviceStatus';
 import { evaluateLayerTopicBinding } from '@/features/layers/layerConfig';
 import {
@@ -47,6 +49,7 @@ import { PathRenderer } from '@/features/viewport/renderers/PathRenderer';
 import { PoseDraftMarker } from '@/features/viewport/renderers/PoseDraftMarker';
 import { VideoPipWindow } from '@/features/video/VideoPipWindow';
 import { LiveScene } from '@/features/viewport/LiveScene';
+import { LocalMapScene } from '@/features/viewport/LocalMapScene';
 
 function detectWebGLSupport(): boolean {
   if (typeof window === 'undefined' || typeof document === 'undefined') return false;
@@ -79,67 +82,105 @@ class CanvasErrorBoundary extends Component<
 
 interface CameraRigProps {
   poseRef: MutableRefObject<Pose2D>;
-  liveScene?: boolean;
+  profileId?: LiveProfileId;
+  localMap?: LocalMap;
+  canFollow: boolean;
 }
 
-function CameraRig({ poseRef, liveScene = false }: CameraRigProps) {
+function fitLocalMapCamera(map: LocalMap, width: number, height: number) {
+  const min = new THREE.Vector3(...map.bounds.min);
+  const max = new THREE.Vector3(...map.bounds.max);
+  const center = min.clone().lerp(max, 0.5);
+  const radius = Math.max(min.distanceTo(max) * 0.5, LOCAL_MAP_VIEW.minimumRadiusM);
+  const heightAngle = THREE.MathUtils.degToRad(CAMERA_PRESETS.perspective3d.fov / 2);
+  const aspectAngle = Math.atan(Math.tan(heightAngle) * width / Math.max(height, 1));
+  const distance = radius * LOCAL_MAP_VIEW.fitPadding / Math.sin(Math.min(heightAngle, aspectAngle));
+  const perspective = new THREE.Vector3(1, -1, 0.8).normalize().multiplyScalar(distance).add(center);
+  const orthographic = center.clone().add(new THREE.Vector3(0, 0, radius * 2));
+  const zoom = Math.min(width, height) / (2 * radius * LOCAL_MAP_VIEW.fitPadding);
+  return { center, radius, distance, perspective, orthographic, zoom };
+}
+
+function CameraRig({ poseRef, profileId, localMap, canFollow }: CameraRigProps) {
   const source = useDataSource();
-  const presets = liveScene ? A2W_CAMERA_PRESETS : CAMERA_PRESETS;
+  const profile = profileId ? LIVE_PROFILES[profileId] : null;
+  const presets = localMap ? CAMERA_PRESETS : profile?.camera ?? CAMERA_PRESETS;
   const controlsRef = useRef<OrbitControlsImpl>(null);
-  const { camera } = useThree();
-  const viewMode = useUiStore((s) => s.viewMode);
+  const camera = useThree((s) => s.camera);
+  const { width, height } = useThree((s) => s.size);
+  const fit = useMemo(() => localMap && fitLocalMapCamera(localMap, Math.max(width, 1), Math.max(height, 1)),
+    [localMap, width, height]);
+  const viewMode = useUiStore((s) => localMap ? s.localMapViewMode : s.viewMode);
   const activeTool = useUiStore((s) => s.activeTool);
   const followRobot = useUiStore((s) => s.followRobot);
   const fixedFrame = useUiStore((s) => s.fixedFrame);
-  const cameraResetSeq = useUiStore((s) => s.cameraResetSeq);
+  const cameraResetSeq = useUiStore((s) => localMap ? s.localMapCameraResetSeq : s.cameraResetSeq);
   const cameraZoomDelta = useUiStore((s) => s.cameraZoomDelta);
 
-  const isPicking = !liveScene && (activeTool === 'pick_initial' || activeTool === 'pick_goal');
+  const isPicking = !profile && !localMap && (activeTool === 'pick_initial' || activeTool === 'pick_goal');
+  const poseMemory = useRef(new Map<string, {
+    position: THREE.Vector3;
+    target: THREE.Vector3;
+    zoom: number;
+    map?: WeakRef<LocalMap>;
+  }>());
+  const lastReset = useRef(new Map<'local' | 'scene', number>());
+  const lastZoom = useRef(cameraZoomDelta.seq);
+  const cameraView = localMap ? 'local' : 'scene';
+  const cameraSlot = `${localMap ? 'local' : profileId ?? 'demo'}:${viewMode}`;
+  const maxDistance = fit ? Math.max(fit.distance * 2, fit.radius * LOCAL_MAP_VIEW.maximumDistanceRadii) : 90;
+  const minDistance = fit ? LOCAL_MAP_VIEW.minimumCameraDistanceM : 3;
 
-  // Sync camera up vector & reset preset whenever viewMode or reset signal changes
   useEffect(() => {
     const controls = controlsRef.current;
+    if (!controls) return;
+    const previousReset = lastReset.current.get(cameraView);
+    const reset = previousReset !== undefined && previousReset !== cameraResetSeq;
+    lastReset.current.set(cameraView, cameraResetSeq);
+    const saved = reset ? undefined : poseMemory.current.get(cameraSlot);
+    const restore = saved && saved.map?.deref() === localMap ? saved : undefined;
+    const position = viewMode === '2d' ? presets.orthographic2d.position : presets.perspective3d.position;
+    const target = viewMode === '2d' ? presets.orthographic2d.target : presets.perspective3d.target;
+    const zoom = restore?.zoom ?? fit?.zoom ?? presets.orthographic2d.defaultZoom;
     if (viewMode === '2d') {
       camera.up.set(0, 1, 0);
-      const [px, py, pz] = presets.orthographic2d.position;
-      const [tx, ty, tz] = presets.orthographic2d.target;
-      camera.position.set(px, py, pz);
-      if ('zoom' in camera) {
-        (camera as THREE.OrthographicCamera).zoom = presets.orthographic2d.defaultZoom;
-        camera.updateProjectionMatrix();
-      }
-      if (controls) {
-        controls.target.set(tx, ty, tz);
-        controls.update();
-      }
     } else {
       camera.up.set(0, 0, 1);
-      const [px, py, pz] = presets.perspective3d.position;
-      const [tx, ty, tz] = presets.perspective3d.target;
-      camera.position.set(px, py, pz);
-      if (controls) {
-        controls.target.set(tx, ty, tz);
-        controls.update();
-      }
     }
-  }, [camera, viewMode, cameraResetSeq, presets]);
+    const fitPosition = viewMode === '2d' ? fit?.orthographic : fit?.perspective;
+    camera.position.copy(restore?.position ?? fitPosition ?? new THREE.Vector3(...position));
+    controls.target.copy(restore?.target ?? fit?.center ?? new THREE.Vector3(...target));
+    if (camera instanceof THREE.OrthographicCamera) {
+      camera.zoom = zoom;
+      camera.updateProjectionMatrix();
+    }
+    controls.update();
+    return () => {
+      poseMemory.current.set(cameraSlot, {
+        position: camera.position.clone(),
+        target: controls.target.clone(),
+        zoom: camera instanceof THREE.OrthographicCamera ? camera.zoom : zoom,
+        map: localMap ? new WeakRef(localMap) : undefined,
+      });
+    };
+  }, [camera, cameraSlot, cameraView, viewMode, cameraResetSeq, presets, localMap, fit]);
 
   // Apply toolbar +/- zoom button steps
   useEffect(() => {
-    if (cameraZoomDelta.seq === 0) return;
+    if (cameraZoomDelta.seq === lastZoom.current) return;
+    lastZoom.current = cameraZoomDelta.seq;
     const controls = controlsRef.current;
     const factor =
       cameraZoomDelta.direction > 0
         ? presets.zoomStepFactor
         : 1 / presets.zoomStepFactor;
 
-    if (viewMode === '2d' && 'zoom' in camera) {
-      const ortho = camera as THREE.OrthographicCamera;
-      ortho.zoom = Math.min(
-        presets.orthographic2d.maxZoom,
-        Math.max(presets.orthographic2d.minZoom, ortho.zoom * factor),
+    if (camera instanceof THREE.OrthographicCamera) {
+      camera.zoom = Math.min(
+        fit ? fit.zoom * 80 : presets.orthographic2d.maxZoom,
+        Math.max(fit ? fit.zoom / 12 : presets.orthographic2d.minZoom, camera.zoom * factor),
       );
-      ortho.updateProjectionMatrix();
+      camera.updateProjectionMatrix();
       controls?.update();
       return;
     }
@@ -148,18 +189,17 @@ function CameraRig({ poseRef, liveScene = false }: CameraRigProps) {
       const offset = camera.position.clone().sub(controls.target);
       offset.multiplyScalar(1 / factor);
       const len = offset.length();
-      if (len >= 3 && len <= 90) {
+      if (len >= minDistance && len <= maxDistance) {
         camera.position.copy(controls.target).add(offset);
         controls.update();
       }
     }
-  }, [camera, cameraZoomDelta, viewMode, presets]);
+  }, [camera, cameraZoomDelta, presets, fit, minDistance, maxDistance]);
 
   useFrame(() => {
-    if (!followRobot || !controlsRef.current) return;
-    const body = liveScene && (source.getLiveTransform?.(fixedFrame, 'base')
-      ?? source.getLiveTransform?.(fixedFrame, 'body'));
-    if (liveScene && !body) return;
+    if (!followRobot || !canFollow || localMap || !controlsRef.current) return;
+    const body = profile?.followFrames.map((frame) => source.getLiveTransform?.(fixedFrame, frame)).find(Boolean);
+    if (profile && !body) return;
     const targetX = body ? body.translation[0] : fixedFrame === 'base_link' ? 0 : poseRef.current.x;
     const targetY = body ? body.translation[1] : fixedFrame === 'base_link' ? 0 : poseRef.current.y;
     const controls = controlsRef.current;
@@ -178,6 +218,7 @@ function CameraRig({ poseRef, liveScene = false }: CameraRigProps) {
       : activeTool === 'zoom'
         ? THREE.MOUSE.DOLLY
         : THREE.MOUSE.ROTATE;
+  const far = fit ? maxDistance + fit.radius * 2 : presets.perspective3d.far;
 
   return (
     <>
@@ -187,7 +228,7 @@ function CameraRig({ poseRef, liveScene = false }: CameraRigProps) {
           position={[...presets.perspective3d.position]}
           fov={presets.perspective3d.fov}
           near={presets.perspective3d.near}
-          far={presets.perspective3d.far}
+          far={far}
           up={[0, 0, 1]}
         />
       ) : (
@@ -196,7 +237,7 @@ function CameraRig({ poseRef, liveScene = false }: CameraRigProps) {
           position={[...presets.orthographic2d.position]}
           zoom={presets.orthographic2d.defaultZoom}
           near={0.1}
-          far={liveScene ? A2W_CAMERA_PRESETS.orthographic2d.far : 200}
+          far={fit ? far : profile?.camera.orthographic2d.far ?? 200}
           up={[0, 1, 0]}
         />
       )}
@@ -214,8 +255,8 @@ function CameraRig({ poseRef, liveScene = false }: CameraRigProps) {
           RIGHT: viewMode === '3d' ? THREE.MOUSE.ROTATE : THREE.MOUSE.PAN,
         }}
         maxPolarAngle={viewMode === '2d' ? Math.PI : Math.PI * 0.48}
-        minDistance={3}
-        maxDistance={90}
+        minDistance={minDistance}
+        maxDistance={maxDistance}
       />
     </>
   );
@@ -365,11 +406,8 @@ function RosSceneContent({ poseRef, sceneSnapshot, isOmnidirectional }: RosScene
 
   return (
     <>
-      <color attach="background" args={[SCENE_THEME.background]} />
       <ambientLight intensity={0.75} />
       <directionalLight position={[18, -10, 26]} intensity={0.95} />
-
-      <CameraRig poseRef={poseRef} />
 
       <group ref={worldGroupRef}>
         {/* XY Ground Grid (rotated into XY plane for ROS Z-up) */}
@@ -478,11 +516,18 @@ export function RobotViewport() {
   const source = useDataSource();
   const { device, status } = useDeviceStatus();
   const presetId = useUiStore((state) => state.presetId);
+  const preset = WORKBENCH_PRESETS[presetId];
   const liveScene = source.mode === 'live' || presetId !== 'default';
+  const profileId = preset.liveProfile ?? source.liveProfile ?? 'a2w';
+  const profile = LIVE_PROFILES[profileId];
+  const connectedProfile = source.mode === 'live' && preset.liveProfile === (source.liveProfile ?? 'a2w');
+  const { map } = useLocalMapSnapshot();
+  const localMapOpen = useUiStore((s) => s.sceneView === 'local_map');
+  const localMap = localMapOpen ? map : undefined;
   const poseRef = useRef<Pose2D>(source.getCurrentPose());
   const [webglLost, setWebglLost] = useState(false);
 
-  const viewMode = useUiStore((s) => s.viewMode);
+  const viewMode = useUiStore((s) => localMap ? s.localMapViewMode : s.viewMode);
   const activeTool = useUiStore((s) => s.activeTool);
   const fixedFrame = useUiStore((s) => s.fixedFrame);
   const layers = useUiStore((s) => s.layers);
@@ -492,9 +537,7 @@ export function RobotViewport() {
 
   const webglAvailable = useMemo(() => detectWebGLSupport(), []);
   const demoSnapshot = useMemo(() => source.mode === 'mock' ? source.getSceneSnapshot() : null, [source]);
-  const sceneName = liveScene
-    ? A2W_PRESETS[presetId === 'default' ? 'a2w_navigation' : presetId].label
-    : demoSnapshot?.sceneName;
+  const sceneName = localMap?.name ?? (liveScene ? preset.label : demoSnapshot?.sceneName);
 
   // High-frequency pose subscription writes directly into poseRef (zero React re-renders!)
   useEffect(() => {
@@ -522,7 +565,7 @@ export function RobotViewport() {
   const activePath = pathLayer ? demoSnapshot?.paths[pathLayer.topic] : undefined;
   const pathLengthM = activePath ? computePathLength(activePath.points).toFixed(1) : '0.0';
 
-  const isPicking = !liveScene && (activeTool === 'pick_initial' || activeTool === 'pick_goal');
+  const isPicking = !liveScene && !localMap && (activeTool === 'pick_initial' || activeTool === 'pick_goal');
 
   const fallbackView = (
     <div
@@ -565,18 +608,19 @@ export function RobotViewport() {
               gl.domElement.addEventListener('webglcontextlost', handleLost, false);
             }}
           >
+            <color attach="background" args={[SCENE_THEME.background]} />
+            <CameraRig poseRef={poseRef} profileId={liveScene ? profileId : undefined} localMap={localMap}
+              canFollow={!liveScene || connectedProfile} />
             {liveScene ? (
-              <>
-                <CameraRig poseRef={poseRef} liveScene />
-                <LiveScene key={presetId} />
-              </>
-            ) : demoSnapshot && (
+              <LiveScene key={presetId} profileId={profileId} connectedProfile={connectedProfile} active={!localMap} />
+            ) : !localMap && demoSnapshot && (
               <RosSceneContent
                 poseRef={poseRef}
                 sceneSnapshot={demoSnapshot}
                 isOmnidirectional={device?.chassisType === 'omnidirectional'}
               />
             )}
+            {localMap && <LocalMapScene map={localMap} />}
           </Canvas>
         </CanvasErrorBoundary>
       ) : (
@@ -585,12 +629,14 @@ export function RobotViewport() {
 
       {/* HUD: Top-left scene info */}
       <div className="wb-viewport-hud-tl">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 11.5 }}>
+        <div className="wb-scene-title">
           <MapIcon size={14} color="var(--color-accent)" />
-          <span>{sceneName}</span>
+          <span title={sceneName}>{sceneName}</span>
         </div>
         <div className="wb-mono wb-hint" style={{ marginTop: 2 }}>
-          frame: {fixedFrame} · {liveScene ? 'ROS Z-up' : '0.10 m/px · Z-up 分层防闪烁'}
+          {localMap
+            ? localMap.pcd && localMap.tomogram ? '文件坐标，对齐未验证' : `文件坐标 · ${LOCAL_MAP_FRAME}`
+            : `frame: ${fixedFrame} · ${liveScene ? 'ROS Z-up' : '0.10 m/px · Z-up 分层防闪烁'}`}
         </div>
       </div>
 
@@ -613,7 +659,9 @@ export function RobotViewport() {
       <div className="wb-viewport-hud-tr">
         <span className="wb-badge">{viewMode === '2d' ? '2D 俯视' : '3D 透视'}</span>
         <span className="wb-badge" data-tone="warning">
-          {liveScene ? (source.mode === 'live' && status === 'connected' ? '真机只读' : '等待真机数据') : '示例数据'}
+          {localMap ? '本地文件' : liveScene
+            ? connectedProfile && status === 'connected' ? profile.badge : profile.waiting
+            : '示例数据'}
         </span>
       </div>
 
@@ -646,7 +694,7 @@ export function RobotViewport() {
       </div>
 
       {/* HUD: Bottom-left legend */}
-      {liveScene ? (
+      {!localMap && (liveScene ? (
         <div className="wb-viewport-legend" style={{ maxWidth: 'calc(100% - 24px)' }}>
           <div className="wb-legend-row">
             {layers.map((layer) => layer.visible && (layer.kind === 'pointcloud' || layer.kind === 'path') && (
@@ -694,10 +742,10 @@ export function RobotViewport() {
           </span>
           <span className="wb-hint">未知区域透明不着色</span>
         </div>
-      </div>}
+      </div>)}
 
       {/* Floating PiP Simulated Camera Window */}
-      {!liveScene && <VideoPipWindow />}
+      {!localMap && !liveScene && <VideoPipWindow />}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Braces, Check, ChevronDown, ChevronUp, Copy, Pause, Play, Search } from 'lucide-react';
 import { useUiStore } from '@/app/uiStore';
+import { LIVE_PROFILES } from '@/config/presetRegistry';
 import { useDataSource, useSourceTopics } from '@/data/useDataSource';
 
 export function TopicInspector() {
@@ -35,6 +36,7 @@ export function TopicInspector() {
 
   const selectedMeta = topics.find((t) => t.name === selectedTopic);
   const formattedJson = useMemo(() => JSON.stringify(messagePayload, null, 2) ?? 'null', [messagePayload]);
+  const topicLabel = source.mode === 'live' ? LIVE_PROFILES[source.liveProfile ?? 'a2w'].topicLabel : '示例';
 
   const handleCopy = async () => {
     try {
@@ -47,6 +49,8 @@ export function TopicInspector() {
   };
 
   if (!open) {
+    const activeTopics = topics.filter((topic) => topic.status === 'active' && topic.hz > 0)
+      .slice(0, 3).map(({ name, hz }) => `${name} (${hz} Hz)`).join(' · ');
     return (
       <div
         className="wb-topic-collapsed"
@@ -66,12 +70,12 @@ export function TopicInspector() {
           <ChevronUp size={15} color="var(--color-accent)" />
           <Braces size={15} color="var(--color-secondary)" />
           <strong style={{ fontSize: 12 }}>话题与数据检查器</strong>
-          <span className="wb-badge">{topics.length} 个话题 · {source.mode === 'live' ? '真机' : '示例'}</span>
+          <span className="wb-badge">{topics.length} 个话题 · {topicLabel}</span>
           <span
             className="wb-mono wb-hint"
             style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
           >
-            活跃示例: /odom (20 Hz) · /points (10 Hz) · /map (1 Hz)
+            {activeTopics || '等待话题数据'}
           </span>
         </div>
         <span style={{ fontSize: 11, color: 'var(--color-accent)', fontWeight: 500, whiteSpace: 'nowrap' }}>
@@ -89,7 +93,7 @@ export function TopicInspector() {
             <Braces size={15} color="var(--color-accent)" />
             话题数据
           </span>
-          <span className="wb-badge">{topics.length} 个话题 · {source.mode === 'live' ? '真机' : '示例'}</span>
+          <span className="wb-badge">{topics.length} 个话题 · {topicLabel}</span>
           <div style={{ position: 'relative', width: 190 }}>
             <Search
               size={12}

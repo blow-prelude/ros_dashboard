@@ -1,0 +1,15 @@
+# Import inside an authenticated route before the static file handler.
+# For the A2W site: import ../go2-sim/routes.caddy https://{$A2W_SITE}
+@go2_sim_ws {
+	method GET
+	path /api/go2-sim/ws
+	header Origin {args[0]}
+	header Upgrade websocket
+}
+reverse_proxy @go2_sim_ws 127.0.0.1:8766 {
+	header_up -Authorization
+	header_up -Cookie
+	rewrite /
+}
+respond /api/go2-sim/ws 403
+respond /api/go2-sim/* 404

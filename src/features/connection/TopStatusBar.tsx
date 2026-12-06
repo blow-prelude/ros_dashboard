@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useUiStore } from '@/app/uiStore';
 import { PHASE_NOTICES } from '@/config/workbenchConfig';
+import { LIVE_PROFILES } from '@/config/presetRegistry';
 import { useDataSource } from '@/data/useDataSource';
 import { useDeviceStatus } from '@/features/connection/useDeviceStatus';
 
@@ -21,6 +22,7 @@ function formatClock(epochMs: number): string {
 export function TopStatusBar() {
   const source = useDataSource();
   const isLive = source.mode === 'live';
+  const liveProfile = LIVE_PROFILES[source.liveProfile ?? 'a2w'];
   const { status, device, hardware, message } = useDeviceStatus();
   const layoutTier = useUiStore((s) => s.layoutTier);
   const activeDrawer = useUiStore((s) => s.activeDrawer);
@@ -95,7 +97,7 @@ export function TopStatusBar() {
         {isLive ? (
           <div className="wb-device-select-wrap" title={message} role="status">
             <span className="wb-status-dot" data-status={status} />
-            <span>Unitree A2W · {status === 'connected' ? '已连接' : '未连接'}</span>
+            <span>{device?.name ?? devices[0]?.name ?? liveProfile.gateway} · {status === 'connected' ? '已连接' : '未连接'}</span>
           </div>
         ) : (
         <div className="wb-device-select-wrap" title="切换内置虚拟演示设备或断开会话">
@@ -182,7 +184,7 @@ export function TopStatusBar() {
 
       <div className="wb-topbar-right">
         <span className="wb-badge" data-tone="warning">
-          {isLive ? '真机 · 只读' : PHASE_NOTICES.demoBadge}
+          {isLive ? liveProfile.badge : PHASE_NOTICES.demoBadge}
         </span>
         {isWide && !isLive && (
           <span className="wb-timestamp">

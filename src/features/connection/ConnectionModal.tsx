@@ -21,18 +21,21 @@ import {
   ROS_BRIDGE_OPTIONS,
   VIDEO_CHANNEL_OPTIONS,
 } from '@/config/workbenchConfig';
-import type { ManualConnectionDraft } from '@/data/contracts';
-import { useDataModeSwitch, useDataSource } from '@/data/useDataSource';
+import { LIVE_PROFILES, WORKBENCH_PRESETS } from '@/config/presetRegistry';
+import type { LiveProfileId, ManualConnectionDraft } from '@/data/contracts';
+import { useConnectionTargetSwitch, useDataSource } from '@/data/useDataSource';
 import { useDeviceStatus } from '@/features/connection/useDeviceStatus';
 import { validateDomainId, validateIpv4, validatePort } from '@/features/viewport/rosMath';
 
 export function ConnectionModal() {
   const source = useDataSource();
   const { device: activeDevice, status, message } = useDeviceStatus();
-  const setDataMode = useDataModeSwitch();
+  const setConnectionTarget = useConnectionTargetSwitch();
   const presetId = useUiStore((s) => s.presetId);
   const setPresetId = useUiStore((s) => s.setPresetId);
   const isLive = source.mode === 'live';
+  const currentProfileId = source.liveProfile ?? 'a2w';
+  const currentProfile = LIVE_PROFILES[currentProfileId];
   const open = useUiStore((s) => s.connectionModalOpen);
   const setOpen = useUiStore((s) => s.setConnectionModalOpen);
   const storedDraft = useUiStore((s) => s.manualDraft);
@@ -83,6 +86,18 @@ export function ConnectionModal() {
     }
   };
 
+  const selectGateway = (id: LiveProfileId) => {
+    if (WORKBENCH_PRESETS[presetId].liveProfile !== id) setPresetId(LIVE_PROFILES[id].initialPreset);
+    setConnectionTarget?.(id);
+  };
+
+  const gatewayButton = (id: LiveProfileId) => (
+    <button type="button" className="wb-btn" disabled={!setConnectionTarget}
+      onClick={() => selectGateway(id)}>
+      <Link2 size={14} />连接 {id === 'a2w' ? 'A2W 网关' : LIVE_PROFILES[id].gateway}（只读）
+    </button>
+  );
+
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Portal>
@@ -98,13 +113,13 @@ export function ConnectionModal() {
                 <Dialog.Description
                   style={{ margin: '4px 0 0', fontSize: 11.5, color: 'var(--color-secondary)' }}
                 >
-                  {isLive ? '通过同源网关订阅 Unitree A2W 数据' : '选择演示设备，或连接已配置的 A2W 网关'}
+                  {isLive ? `通过${currentProfile.gateway}订阅 ROS 2 图层` : '选择演示设备，或连接已配置的只读网关'}
                 </Dialog.Description>
               </div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <span className="wb-badge" data-tone="warning">
-                {isLive ? '真机 · 只读' : '原型示例 · 未探测网络'}
+                {isLive ? currentProfile.badge : '原型示例 · 未探测网络'}
               </span>
               <Dialog.Close asChild>
                 <button type="button" className="wb-icon-btn" aria-label="关闭弹窗">
@@ -116,16 +131,17 @@ export function ConnectionModal() {
 
           <div className="wb-modal-body">
             {isLive ? (
-              <section className="wb-card" aria-label="A2W 网关">
-                <strong>Unitree A2W 网关</strong>
+              <section className="wb-card" aria-label={currentProfile.gateway}>
+                <strong>{currentProfile.gateway}</strong>
                 <p role="status">{message || (status === 'connected' ? '已连接' : '已断开')}</p>
-                <p className="wb-hint">该会话仅接收图层数据。地图由侧车配置，ROS Domain 由网关和机器人进程决定。</p>
+                <p className="wb-hint">该会话仅接收图层数据。ROS Domain 由网关及其上游 ROS 进程决定。</p>
                 {status === 'connected' ? (
-                  <button type="button" className="wb-btn" onClick={() => source.disconnect()}>断开真机会话</button>
+                  <button type="button" className="wb-btn" onClick={() => source.disconnect()}>断开当前会话</button>
                 ) : (
                   <button type="button" className="wb-btn" disabled={!selectedDeviceId}
-                    onClick={() => source.connect(selectedDeviceId)}>重新连接 A2W 网关</button>
+                    onClick={() => source.connect(selectedDeviceId)}>重新连接 {currentProfile.gateway}</button>
                 )}
+                {' '}{gatewayButton(currentProfileId === 'a2w' ? 'go2_sim' : 'a2w')}
               </section>
             ) : (
             <div className="wb-modal-cols">
@@ -376,18 +392,8 @@ export function ConnectionModal() {
                   {savedNotice && (
                     <div style={{ fontSize: 10.5, color: 'var(--color-accent)' }}>{savedNotice}</div>
                   )}
-                  <button
-                    type="button"
-                    className="wb-btn"
-                    disabled={!setDataMode}
-                    onClick={() => {
-                      if (presetId === 'default') setPresetId('a2w_mapping');
-                      setDataMode?.('live');
-                    }}
-                  >
-                    <Link2 size={14} />
-                    连接 A2W 网关（只读）
-                  </button>
+                  {gatewayButton('a2w')}
+                  {gatewayButton('go2_sim')}
                 </div>
 
                 <div className="wb-card" style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
@@ -412,10 +418,10 @@ export function ConnectionModal() {
                 </button>
               </Dialog.Close>
               {isLive ? (
-                <button type="button" className="wb-btn wb-btn-primary" disabled={!setDataMode}
+                <button type="button" className="wb-btn wb-btn-primary" disabled={!setConnectionTarget}
                   onClick={() => {
                     setPresetId('default');
-                    setDataMode?.('mock');
+                    setConnectionTarget?.('mock');
                   }}>返回演示</button>
               ) : (
                 <button type="button" className="wb-btn wb-btn-primary" onClick={handleConfirmDemoDevice}>

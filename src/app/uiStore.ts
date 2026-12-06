@@ -19,6 +19,8 @@ import { loadPersistedPrefs, savePersistedPrefs, type PresetPreferences } from '
 
 export type ViewportTool = 'pan' | 'rotate' | 'zoom' | 'pick_initial' | 'pick_goal';
 export type ViewMode = '3d' | '2d';
+export type SceneView = 'scene' | 'local_map';
+export type LocalMapLayer = 'pcd' | 'tomogram';
 export type LeftMergedTab = 'layers' | 'teleop';
 export type DrawerPanel = 'none' | 'teleop' | 'layers' | 'tasks';
 export type LayoutTier = 'wide' | 'laptop' | 'narrow';
@@ -47,9 +49,13 @@ export interface WorkbenchUiState {
 
   // Viewport & camera controls
   viewMode: ViewMode;
+  sceneView: SceneView;
+  localMapViewMode: ViewMode;
+  localMapLayers: Record<LocalMapLayer, boolean>;
   activeTool: ViewportTool;
   followRobot: boolean;
   cameraResetSeq: number;
+  localMapCameraResetSeq: number;
   cameraZoomDelta: { seq: number; direction: 1 | -1 };
 
   // Layers & spatial reference
@@ -88,6 +94,9 @@ export interface WorkbenchUiState {
   setTeleopSettingsModalOpen: (open: boolean) => void;
 
   setViewMode: (mode: ViewMode) => void;
+  setSceneView: (view: SceneView) => void;
+  showImportedMap: () => void;
+  toggleLocalMapLayer: (layer: LocalMapLayer) => void;
   setActiveTool: (tool: ViewportTool) => void;
   setFollowRobot: (follow: boolean) => void;
   triggerCameraReset: () => void;
@@ -143,9 +152,13 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
   teleopSettingsModalOpen: false,
 
   viewMode: '3d',
+  sceneView: 'scene',
+  localMapViewMode: '3d',
+  localMapLayers: { pcd: true, tomogram: true },
   activeTool: 'pan',
   followRobot: false,
   cameraResetSeq: 0,
+  localMapCameraResetSeq: 0,
   cameraZoomDelta: { seq: 0, direction: 1 },
 
   presetId: initialPrefs.presetId,
@@ -201,14 +214,35 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
 
   setViewMode: (viewMode) =>
     set((s) => ({
-      viewMode,
+      ...(s.sceneView === 'local_map' ? { localMapViewMode: viewMode } : { viewMode }),
       // Rotation tool is disabled in 2D top-down view
       activeTool: viewMode === '2d' && s.activeTool === 'rotate' ? 'pan' : s.activeTool,
     })),
 
+  setSceneView: (sceneView) => set((state) => ({
+    sceneView,
+    activeTool: state.sceneView !== sceneView ? 'pan' : state.activeTool,
+    teleopEnabled: sceneView === 'local_map' ? false : state.teleopEnabled,
+  })),
+
+  showImportedMap: () => set({
+    sceneView: 'local_map',
+    localMapViewMode: '3d',
+    localMapLayers: { pcd: true, tomogram: true },
+    activeTool: 'pan',
+    leftTab: 'layers',
+    teleopEnabled: false,
+  }),
+
+  toggleLocalMapLayer: (layer) => set((state) => ({
+    localMapLayers: { ...state.localMapLayers, [layer]: !state.localMapLayers[layer] },
+  })),
+
   setActiveTool: (activeTool) => set({ activeTool }),
   setFollowRobot: (followRobot) => set({ followRobot }),
-  triggerCameraReset: () => set((s) => ({ cameraResetSeq: s.cameraResetSeq + 1 })),
+  triggerCameraReset: () => set((state) => state.sceneView === 'local_map'
+    ? { localMapCameraResetSeq: state.localMapCameraResetSeq + 1 }
+    : { cameraResetSeq: state.cameraResetSeq + 1 }),
   triggerCameraZoom: (direction) =>
     set((s) => ({ cameraZoomDelta: { seq: s.cameraZoomDelta.seq + 1, direction } })),
 
@@ -219,8 +253,10 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
       fixedFrame: current.fixedFrame, layers: current.layers,
     } };
     const { fixedFrame, layers } = layersByPreset[presetId];
+    const preset = WORKBENCH_PRESETS[presetId];
     set({
       presetId, layersByPreset, fixedFrame, layers,
+      ...('viewMode' in preset ? { viewMode: preset.viewMode } : {}),
       selectedLayerId: layers.find(({ kind }) => kind === 'pointcloud')?.id ?? '',
       activeTool: 'pan', followRobot: false, teleopEnabled: false,
       cameraResetSeq: current.cameraResetSeq + 1,

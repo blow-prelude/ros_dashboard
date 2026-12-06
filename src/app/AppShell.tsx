@@ -1,8 +1,10 @@
 import { useDataSource } from '@/data/useDataSource';
 import { useEffect } from 'react';
-import { ChevronLeft, Map as MapIcon, MapPin, Play, Save } from 'lucide-react';
+import { ChevronLeft, Map as MapIcon, MapPin, Play } from 'lucide-react';
 import { useUiStore } from '@/app/uiStore';
 import { PHASE_NOTICES } from '@/config/workbenchConfig';
+import { LIVE_PROFILES, WORKBENCH_PRESETS } from '@/config/presetRegistry';
+import { LOCAL_MAP_FRAME } from '@/config/mapImportConfig';
 import { TopStatusBar } from '@/features/connection/TopStatusBar';
 import { ConnectionModal } from '@/features/connection/ConnectionModal';
 import { LayerPanel } from '@/features/layers/LayerPanel';
@@ -17,16 +19,19 @@ export function AppShell() {
   const source = useDataSource();
   const isLive = source.mode === 'live';
   const layers = useUiStore((s) => s.layers);
+  const presetProfile = useUiStore((s) => WORKBENCH_PRESETS[s.presetId].liveProfile);
 
   useEffect(() => {
-    const topics = layers.flatMap((layer) => layer.visible && 'topic' in layer ? [layer.topic] : []);
+    const matches = source.mode === 'mock' || presetProfile === (source.liveProfile ?? 'a2w');
+    const topics = matches ? layers.flatMap((layer) => layer.visible && 'topic' in layer ? [layer.topic] : []) : [];
     source.setLayerTopics?.(topics);
-  }, [source, layers]);
+  }, [source, layers, presetProfile]);
   const layoutTier = useUiStore((s) => s.layoutTier);
   const leftTab = useUiStore((s) => s.leftTab);
   const taskPanelOpen = useUiStore((s) => s.taskPanelOpen);
   const activeDrawer = useUiStore((s) => s.activeDrawer);
   const fixedFrame = useUiStore((s) => s.fixedFrame);
+  const sceneView = useUiStore((s) => s.sceneView);
 
   const syncLayoutTier = useUiStore((s) => s.syncLayoutTier);
   const setLeftTab = useUiStore((s) => s.setLeftTab);
@@ -130,7 +135,6 @@ export function AppShell() {
               <span className="wb-task-rail-label">任务控制</span>
               <MapPin size={15} />
               <MapIcon size={15} />
-              <Save size={15} />
               <Play size={15} />
             </button>
           ))}
@@ -151,7 +155,6 @@ export function AppShell() {
               <span className="wb-task-rail-label">任务控制</span>
               <MapPin size={15} />
               <MapIcon size={15} />
-              <Save size={15} />
               <Play size={15} />
             </button>
           ))}
@@ -181,8 +184,8 @@ export function AppShell() {
       <footer className="wb-footer">
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           {!isLive && <span className="wb-status-dot" data-status="disconnected" style={{ width: 6, height: 6 }} />}
-          <span>{isLive ? 'Unitree A2W · 只读监看' : PHASE_NOTICES.demoFooter}</span>
-          <span className="wb-mono">Fixed frame: {fixedFrame} · 单位 m / rad / °</span>
+          <span>{isLive ? LIVE_PROFILES[source.liveProfile ?? 'a2w'].badge : PHASE_NOTICES.demoFooter}</span>
+          <span className="wb-mono">Fixed frame: {sceneView === 'local_map' ? LOCAL_MAP_FRAME : fixedFrame} · 单位 m / rad / °</span>
         </div>
         <span className="wb-mono">ROS Console {isLive ? 'Phase 2' : 'Phase 1'} · {tierLabel}</span>
       </footer>

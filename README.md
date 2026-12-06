@@ -1,12 +1,13 @@
 # ROS Console · ROS 2 网页机器人工作台
 
-基于 React、TypeScript、Vite 和 Three.js 的 ROS 2 网页工作台，支持离线演示与 Unitree A2W 只读图层接入。
+基于 React、TypeScript、Vite 和 Three.js 的 ROS 2 网页工作台，支持离线演示、Unitree A2W 只读图层、Go2 / Go2w 仿真实时建图和浏览器本地地图查看。
 
 - **设计文档**：
   - 总体三阶段规划：[docs/devel/ros2-workbench-plan-v2.md](docs/devel/ros2-workbench-plan-v2.md)
   - 第一阶段详细设计：[docs/devel/2026-11-22-phase1-workbench-design.md](docs/devel/2026-11-22-phase1-workbench-design.md)
   - v2 界面原型预览：[docs/devel/prototypes-v2/index.html](docs/devel/prototypes-v2/index.html)
   - 进入第二阶段前的真机对接契约模板：[docs/backend-contract-template.md](docs/backend-contract-template.md)
+  - Go2 / Go2w 仿真与文件地图：[接入设计](docs/devel/2026-12-05-go2-sim-mapping-design.md)
 
 ---
 
@@ -29,6 +30,10 @@ npm run preview -- --host 127.0.0.1
 ```
 
 ---
+
+## Go2 / Go2w 仿真建图与本地地图
+
+[详细使用指南](docs/go2-sim-guide.md)包含 Gazebo 与 FAST-LIO2 启动、只读桥接、浏览器预设、PCD / PCT pickle 导入、与 A2W 同站部署及故障排查。
 
 ## Unitree A2W 真机图层
 

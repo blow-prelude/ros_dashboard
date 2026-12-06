@@ -13,12 +13,12 @@ import {
   Route,
   Search,
 } from 'lucide-react';
-import { useUiStore } from '@/app/uiStore';
+import { useUiStore, type LocalMapLayer } from '@/app/uiStore';
+import { LOCAL_MAP_LAYERS } from '@/config/localMapViewConfig';
 import { PHASE_NOTICES } from '@/config/workbenchConfig';
 import type { FixedFrameId, LayerConfig, LayerKind, PointCloudLayerConfig } from '@/data/contracts';
-import { useDataSource, useSourceTopics } from '@/data/useDataSource';
-import { isPresetId, PRESET_IDS, WORKBENCH_PRESETS } from '@/config/presetRegistry';
-import { A2W_DECAY_OPTIONS, A2W_TOPICS, A2W_TOPIC_CHOICES } from '@/config/unitreeA2wConfig';
+import { useDataSource, useLocalMapSnapshot, useSourceTopics } from '@/data/useDataSource';
+import { isPresetId, LIVE_PROFILES, PRESET_IDS, WORKBENCH_PRESETS } from '@/config/presetRegistry';
 import {
   evaluateLayerTopicBinding,
   LAYER_PROPERTY_BOUNDS,
@@ -42,12 +42,48 @@ interface LayerPanelProps {
 }
 
 export function LayerPanel({ embeddedInTab = false }: LayerPanelProps) {
+  const localMapOpen = useUiStore((s) => s.sceneView === 'local_map');
+  return localMapOpen ? <LocalMapLayers embeddedInTab={embeddedInTab} /> : <SceneLayers embeddedInTab={embeddedInTab} />;
+}
+
+function LocalMapLayers({ embeddedInTab }: LayerPanelProps) {
+  const { map } = useLocalMapSnapshot();
+  const layers = useUiStore((s) => s.localMapLayers);
+  const toggle = useUiStore((s) => s.toggleLocalMapLayer);
+  const content = (
+    <div className="wb-panel-body">
+      {map && (Object.keys(LOCAL_MAP_LAYERS) as LocalMapLayer[]).map((name) => {
+        const cloud = map[name];
+        if (!cloud) return null;
+        const { label } = LOCAL_MAP_LAYERS[name];
+        return (
+          <label key={name} className="wb-layer-item wb-layer-row">
+            <input type="checkbox" aria-label={`切换图层 ${label} 显隐`} checked={layers[name]}
+              onChange={() => toggle(name)} />
+            <Cloud size={15} aria-hidden="true" />
+            <span>{label} <span className="wb-hint">{cloud.pointCount.toLocaleString()} 点</span></span>
+          </label>
+        );
+      })}
+    </div>
+  );
+  if (embeddedInTab) return content;
+  return <section className="wb-panel" aria-label="本地地图图层栏">
+    <div className="wb-panel-header"><span className="wb-panel-title">本地地图图层</span></div>
+    {content}
+  </section>;
+}
+
+function SceneLayers({ embeddedInTab }: LayerPanelProps) {
   const source = useDataSource();
   const [query, setQuery] = useState('');
 
   const presetId = useUiStore((s) => s.presetId);
   const setPresetId = useUiStore((s) => s.setPresetId);
-  const isA2w = presetId !== 'default';
+  const preset = WORKBENCH_PRESETS[presetId];
+  const liveProfile = preset.liveProfile;
+  const profile = liveProfile ? LIVE_PROFILES[liveProfile] : null;
+  const sourceMatches = source.mode === 'live' && liveProfile === (source.liveProfile ?? 'a2w');
   const fixedFrame = useUiStore((s) => s.fixedFrame);
   const layers = useUiStore((s) => s.layers);
   const selectedLayerId = useUiStore((s) => s.selectedLayerId);
@@ -58,20 +94,23 @@ export function LayerPanel({ embeddedInTab = false }: LayerPanelProps) {
 
   const topics = useSourceTopics();
   const scene = source.getSceneSnapshot();
-  const demo = source.mode === 'mock' && !isA2w;
+  const demo = source.mode === 'mock' && !profile;
 
   const layerBinding = (layer: LayerConfig): { ok: boolean; message: string; warning?: string } => {
     if (demo) return evaluateLayerTopicBinding(layer, topics, scene.tfEdges, fixedFrame);
     if (layer.kind === 'tf' || !('topic' in layer)) return { ok: true, message: '' };
-    if (source.mode === 'mock') return { ok: false, message: '等待连接 A2W 网关' };
+    if (!sourceMatches || !profile) {
+      return { ok: false, message: profile ? `等待连接 ${profile.gateway}` : '通用预设使用演示数据' };
+    }
     const meta = topics.find(({ name }) => name === layer.topic);
     if (!meta || meta.status !== 'active') {
       return { ok: false, message: meta?.note ?? `无数据：${layer.topic}` };
     }
     const cloud = scene.pointClouds[layer.topic];
     const frame = cloud?.frameId ?? scene.paths[layer.topic]?.frameId ?? meta.frameId;
-    const movingCloud = cloud && (cloud.frameId === 'body' || cloud.frameId === 'base');
-    const queryFrame = movingCloud ? 'camera_init' : fixedFrame;
+    const movingFrames: readonly string[] = profile.movingFrames;
+    const movingCloud = cloud && movingFrames.includes(cloud.frameId);
+    const queryFrame = movingCloud ? profile.worldFrame : fixedFrame;
     if (frame && ((movingCloud && cloud.stampNs === undefined)
       || (frame !== queryFrame && !source.getLiveTransform?.(queryFrame, frame, movingCloud ? cloud.stampNs : undefined))
       || (queryFrame !== fixedFrame && !source.getLiveTransform?.(fixedFrame, queryFrame)))) {
@@ -95,8 +134,8 @@ export function LayerPanel({ embeddedInTab = false }: LayerPanelProps) {
 
   const renderLayerProperties = (layer: LayerConfig) => {
     const binding = layerBinding(layer);
-    const topicChoices = isA2w && 'topic' in layer
-      ? A2W_TOPIC_CHOICES[layer.id] ?? [layer.topic]
+    const topicChoices = profile && 'topic' in layer
+      ? profile.topicChoices[layer.id] ?? [layer.topic]
       : LAYER_TOPIC_SPECS[layer.kind].candidateTopics;
 
     switch (layer.kind) {
@@ -153,13 +192,14 @@ export function LayerPanel({ embeddedInTab = false }: LayerPanelProps) {
               />
               显示坐标系名称标签
             </label>
-            {isA2w && layer.frameWhitelist?.map((frame) => {
-              const status = source.getLiveFrameStatus?.(fixedFrame, frame) ?? 'unpublished';
+            {profile && layer.frameWhitelist?.map((frame) => {
+              const status = sourceMatches ? source.getLiveFrameStatus?.(fixedFrame, frame) ?? 'unpublished' : 'unpublished';
               const label = { online: '在线', unpublished: '未发布', unavailable: '变换不可用' }[status];
               return (
                 <div className="wb-kv-row" key={frame}>
                   <span className="wb-mono">{frame}</span>
-                  <span className="wb-badge" data-tone={status === 'online' ? 'accent' : 'neutral'}>{label}</span>
+                  <span className="wb-badge" aria-label={`${frame} ${label}`}
+                    data-tone={status === 'online' ? 'accent' : 'neutral'}>{label}</span>
                 </div>
               );
             })}
@@ -204,7 +244,7 @@ export function LayerPanel({ embeddedInTab = false }: LayerPanelProps) {
                 onChange={(e) => updateLayer(layer.id, { pointSize: Number(e.target.value) })}
               />
             </div>
-            {isA2w && (
+            {profile && (
               <>
                 <label className="wb-field-label" htmlFor="cloud-color-mode">点云着色</label>
                 <select
@@ -220,12 +260,12 @@ export function LayerPanel({ embeddedInTab = false }: LayerPanelProps) {
                     <option value="traversability">通行代价</option>
                   )}
                 </select>
-                {layer.decaySec !== undefined && layer.topic === A2W_TOPICS.lioCloud && (
+                {layer.decaySec !== undefined && layer.topic === profile.accumulationTopic && (
                   <>
                     <label className="wb-field-label" htmlFor="cloud-decay">建图预览</label>
                     <select id="cloud-decay" className="wb-select" value={layer.decaySec}
                       onChange={(event) => updateLayer(layer.id, { decaySec: Number(event.target.value) })}>
-                      {A2W_DECAY_OPTIONS.map((seconds) => (
+                      {profile.decayOptions.map((seconds) => (
                         <option key={seconds} value={seconds}>{seconds ? `最近 ${seconds} 秒` : '实时单帧'}</option>
                       ))}
                     </select>
@@ -249,7 +289,7 @@ export function LayerPanel({ embeddedInTab = false }: LayerPanelProps) {
                 )}
               </>
             )}
-            {(!isA2w || layer.colorMode === 'flat') && <div>
+            {(!profile || layer.colorMode === 'flat') && <div>
               <div className="wb-kv-row">
                 <span className="wb-hint">颜色预设</span>
                 <div style={{ display: 'flex', gap: 5 }}>
@@ -342,7 +382,7 @@ export function LayerPanel({ embeddedInTab = false }: LayerPanelProps) {
           <>
             <div>
               <label className="wb-field-label" htmlFor="path-topic-select">
-                {isA2w ? '路径来源' : '全局路径话题'}
+                {profile ? '路径来源' : '全局路径话题'}
               </label>
               <select
                 id="path-topic-select"
@@ -372,7 +412,7 @@ export function LayerPanel({ embeddedInTab = false }: LayerPanelProps) {
                 onChange={(e) => updateLayer(layer.id, { lineWidth: Number(e.target.value) })}
               />
             </div>
-            {!isA2w && <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, cursor: 'pointer' }}>
+            {!profile && <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, cursor: 'pointer' }}>
               <input
                 type="checkbox"
                 checked={layer.showLocalPath}
@@ -410,7 +450,7 @@ export function LayerPanel({ embeddedInTab = false }: LayerPanelProps) {
             .map((id) => <option key={id} value={id}>{WORKBENCH_PRESETS[id].label}</option>)}
         </select>
       </div>
-      {presetId === 'a2w_navigation' && source.reloadMap && (
+      {presetId === 'a2w_navigation' && sourceMatches && source.reloadMap && (
         <button type="button" className="wb-btn wb-btn-sm" onClick={() => source.reloadMap?.()}>刷新离线地图</button>
       )}
       {/* Search box */}
@@ -443,7 +483,7 @@ export function LayerPanel({ embeddedInTab = false }: LayerPanelProps) {
           value={fixedFrame}
           onChange={(e) => setFixedFrame(e.target.value as FixedFrameId)}
         >
-          {WORKBENCH_PRESETS[presetId].fixedFrames.map((opt) => (
+          {preset.fixedFrames.map((opt) => (
             <option key={opt.id} value={opt.id}>
               {opt.label}
             </option>
@@ -459,7 +499,7 @@ export function LayerPanel({ embeddedInTab = false }: LayerPanelProps) {
           const binding = layerBinding(layer);
           const subtitle =
             layer.kind === 'robot_model'
-              ? isA2w ? '未接入 URDF' : 'demo_rover'
+              ? profile ? '未接入 URDF' : 'demo_rover'
               : layer.kind === 'tf'
                 ? '/tf · /tf_static'
                 : layer.kind === 'image_projection'
@@ -476,7 +516,7 @@ export function LayerPanel({ embeddedInTab = false }: LayerPanelProps) {
                   type="checkbox"
                   aria-label={`切换图层 ${layer.label} 显隐`}
                   checked={layer.visible}
-                  disabled={(isA2w && layer.kind === 'robot_model') || (layer.kind === 'image_projection' && !layer.calibrated)}
+                  disabled={(Boolean(profile) && layer.kind === 'robot_model') || (layer.kind === 'image_projection' && !layer.calibrated)}
                   onClick={(e) => e.stopPropagation()}
                   onChange={() => toggleLayerVisibility(layer.id)}
                 />
@@ -527,7 +567,7 @@ export function LayerPanel({ embeddedInTab = false }: LayerPanelProps) {
           <span className="wb-hint">{layers.length} 个图层</span>
           <span className="wb-badge">{visibleCount} 个可见</span>
         </div>
-        {!isA2w && <div className="wb-card" style={{ display: 'flex', gap: 7, alignItems: 'flex-start' }}>
+        {!profile && <div className="wb-card" style={{ display: 'flex', gap: 7, alignItems: 'flex-start' }}>
           <Info size={14} color="var(--color-accent)" style={{ flexShrink: 0, marginTop: 1 }} />
           <div className="wb-hint">
             图像图层仅做 3D 标定投影；普通实时画面请在场景右下角“视频画中画”中查看。
