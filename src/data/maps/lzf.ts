@@ -1,4 +1,7 @@
-import { MAP_IMPORT_LIMITS } from '@/config/mapImportConfig';
+import { formatMapByteLimit, MAP_IMPORT_LIMITS } from '@/config/mapImportConfig';
+
+// A 3-byte LZF long back-reference produces at most 7 + 255 + 2 = 264 output bytes (88x).
+const MAX_LZF_EXPANSION_RATIO = 88;
 
 export async function readLzf(file: Blob, offset: number, expectedSize: number): Promise<DataView> {
   const { pcdChunkBytes, pcdDecodedBytes } = MAP_IMPORT_LIMITS;
@@ -6,12 +9,20 @@ export async function readLzf(file: Blob, offset: number, expectedSize: number):
   const header = new DataView(await file.slice(offset, offset + 8).arrayBuffer());
   const compressed = header.getUint32(0, true);
   const size = header.getUint32(4, true);
-  if (size > pcdDecodedBytes) throw new Error(`PCD 解压数据超过 ${pcdDecodedBytes / 1024 ** 2} MiB 上限。`);
+  if (size > pcdDecodedBytes) throw new Error(`PCD 解压数据超过 ${formatMapByteLimit(pcdDecodedBytes)} 上限。`);
   if (size !== expectedSize || compressed === 0 || compressed !== file.size - offset - 8) {
     throw new Error('PCD 压缩长度与文件或字段布局不一致。');
   }
+  if (size > compressed * MAX_LZF_EXPANSION_RATIO) {
+    throw new Error('PCD LZF 压缩比超出有效范围。');
+  }
 
-  const output = new Uint8Array(size);
+  let output: Uint8Array;
+  try {
+    output = new Uint8Array(size);
+  } catch {
+    throw new Error('PCD 解压所需内存超出浏览器当前可用容量。');
+  }
   let written = 0;
   let remainder = new Uint8Array(0);
   for (let start = offset + 8; start < file.size; start += pcdChunkBytes) {

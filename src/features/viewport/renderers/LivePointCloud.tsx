@@ -114,10 +114,12 @@ interface LivePointCloudProps {
   profile?: typeof LIVE_PROFILES[keyof typeof LIVE_PROFILES];
   active?: boolean;
   epoch?: RefObject<number>;
+  heightRange?: readonly [number, number];
+  renderOrder?: number;
 }
 
 export function LivePointCloud({
-  layer, fixedFrame, scene, resolve, profile = LIVE_PROFILES.a2w, active = true, epoch,
+  layer, fixedFrame, scene, resolve, profile = LIVE_PROFILES.a2w, active = true, epoch, heightRange, renderOrder = 0,
 }: LivePointCloudProps) {
   const pointsRef = useRef<THREE.Points>(null);
   const renderedCloud = useRef<PointCloudData>();
@@ -241,7 +243,9 @@ export function LivePointCloud({
     const plane = uniforms.heightPlane.value as THREE.Vector4;
     if (height) {
       setHeightPlane(plane, transforms.height);
-      if (uploads || modeChanged || sliceChanged || !worldHeight.current.equals(plane)) {
+      if (heightRange) {
+        uniforms.valueRange.value.set(...heightRange);
+      } else if (uploads || modeChanged || sliceChanged || !worldHeight.current.equals(plane)) {
         setSampleRange(uniforms.valueRange.value, position.array as Float32Array, start, count,
           profile.scene.colorSampleBudget, plane);
         worldHeight.current.copy(plane);
@@ -262,5 +266,5 @@ export function LivePointCloud({
     previousSlice.current = layer.sliceIndex;
   });
 
-  return <points ref={pointsRef} material={material} frustumCulled={false} visible={false} />;
+  return <points ref={pointsRef} material={material} frustumCulled={false} visible={false} renderOrder={renderOrder} />;
 }

@@ -3,6 +3,27 @@ import { Download, Upload } from 'lucide-react';
 import { useUiStore } from '@/app/uiStore';
 import { DISPLAY_CONFIG_FILE } from '@/config/displayConfig';
 
+interface LayerRangeProps {
+  label: string;
+  value: number;
+  format: (value: number) => string;
+  bounds: { min: number; max: number; step: number };
+  onChange: (value: number) => void;
+}
+
+export function LayerRange({ label, value, format, bounds, onChange }: LayerRangeProps) {
+  return (
+    <label>
+      <span className="wb-kv-row">
+        <span className="wb-hint">{label}</span>
+        <span className="wb-mono" aria-hidden="true">{format(value)}</span>
+      </span>
+      <input type="range" className="wb-range" {...bounds} value={value}
+        onChange={(event) => onChange(Number(event.target.value))} />
+    </label>
+  );
+}
+
 interface SettingProps {
   label: string;
   value: string;

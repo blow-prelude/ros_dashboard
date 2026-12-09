@@ -5,7 +5,7 @@ import type { ManualGatewayProfile } from '@/data/manualGateway';
 
 export { getPersistentSceneTransform } from '@/data/sceneTransforms';
 export { getTfDisplayFrames } from '@/data/tfFrames';
-export type { LocalMap } from '@/data/maps/localMapSource';
+export type { LocalMap, LocalMapLayer } from '@/data/maps/localMapSource';
 export {
   getManualGatewayConnectionError, getManualGatewayUrl, loadManualGatewayProfiles,
   saveManualGatewayProfiles, validateManualGateway, type ManualGatewayForm, type ManualGatewayProfile,

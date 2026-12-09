@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { formatMapByteLimit, MAP_IMPORT_LIMITS } from '@/config/mapImportConfig';
 import { readTomogram } from './tomogram';
 
 // PCT-shaped NumPy 1.x protocol-5 export with big-endian f2 data,
@@ -50,6 +51,73 @@ describe('PCT protocol 5', () => {
   it('rejects a truncated export and trailing content', () => {
     expect(() => readTomogram(bytes().subarray(0, -1))).toThrow('PCT');
     expect(() => readTomogram(Uint8Array.of(...bytes(), 0))).toThrow('PCT');
+  });
+
+  it('accepts valid pickle buffers larger than the previous 64 MiB limit', () => {
+    const base = bytes();
+    expect(MAP_IMPORT_LIMITS.pickleBytes).toBeGreaterThan(64 * 1024 * 1024);
+    // Build an actual >64 MiB protocol-5 payload with 1 valid point.
+    const channels = 5;
+    const slices = 1;
+    const width = 4096;
+    const height = 1664;
+    const elements = channels * slices * width * height;
+    const dataBytes = elements * 2; // f2 => ~65.0 MiB (> 64 MiB)
+    const payload = new Uint8Array(dataBytes);
+    // Fill elevation channel (channel 3) with -100 in big-endian float16 (0xd640) so only cell (0,0) is valid.
+    const plane = width * height;
+    const elevOffset = 3 * plane * 2;
+    for (let i = 0; i < plane; i++) {
+      payload[elevOffset + i * 2] = 0xd6;
+      payload[elevOffset + i * 2 + 1] = 0x40;
+    }
+    // Cell (0,0): cost = 5.0 (0x4500), elevation = 1.0 (0x3c00)
+    payload[0] = 0x45;
+    payload[1] = 0x00;
+    payload[elevOffset] = 0x3c;
+    payload[elevOffset + 1] = 0x00;
+
+    // Assemble a minimal protocol-5 pickle matching the fixture schema.
+    const prefix = base.subarray(0, base.indexOf(0x96));
+    const oldDataLen = new DataView(base.buffer, base.byteOffset).getBigUint64(base.indexOf(0x96) + 1, true);
+    const afterDataStart = base.indexOf(0x96) + 9 + Number(oldDataLen);
+    const oldShape = Buffer.from([0x4b, 5, 0x4b, 2, 0x4b, 2, 0x4b, 2]);
+    const shapePos = Buffer.from(base).indexOf(oldShape, afterDataStart);
+    const mid = base.subarray(afterDataStart, shapePos);
+    const tail = base.subarray(shapePos + oldShape.length);
+    const newShape = Uint8Array.of(0x4b, channels, 0x4b, slices, 0x4d, width & 0xff, width >> 8, 0x4d, height & 0xff, height >> 8);
+    const bodyLen = (prefix.length - 11) + 9 + payload.length + mid.length + newShape.length + tail.length;
+    const full = new Uint8Array(11 + bodyLen);
+    full.set(prefix, 0);
+    new DataView(full.buffer).setBigUint64(3, BigInt(bodyLen), true);
+    let cursor = prefix.length;
+    full[cursor++] = 0x96;
+    new DataView(full.buffer).setBigUint64(cursor, BigInt(payload.length), true);
+    cursor += 8;
+    full.set(payload, cursor);
+    cursor += payload.length;
+    full.set(mid, cursor);
+    cursor += mid.length;
+    full.set(newShape, cursor);
+    cursor += newShape.length;
+    full.set(tail, cursor);
+
+    expect(full.byteLength).toBeGreaterThan(64 * 1024 * 1024);
+    const { cloud } = readTomogram(full);
+    expect(cloud.pointCount).toBe(1);
+    expect(cloud.scalars![0]).toBe(5);
+  });
+
+  it('rejects oversized pickle buffers with the configured limit', () => {
+    const oversized = bytes();
+    Object.defineProperty(oversized, 'byteLength', { value: MAP_IMPORT_LIMITS.pickleBytes + 1 });
+    expect(() => readTomogram(oversized)).toThrow(formatMapByteLimit(MAP_IMPORT_LIMITS.pickleBytes));
+  });
+
+  it('rejects non-finite rendered coordinates computed on the fly', () => {
+    const data = Buffer.from(bytes());
+    data.writeDoubleBE(1e39, data.indexOf('resolution') + 12);
+    expect(() => readTomogram(Uint8Array.from(data))).toThrow('坐标超出浮点渲染范围');
   });
 });
 

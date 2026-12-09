@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { formatMapByteLimit, MAP_IMPORT_LIMITS } from '@/config/mapImportConfig';
 import { readPcd } from './pcd';
 
 const encoder = new TextEncoder();
@@ -73,10 +74,33 @@ describe('PCD 0.7', () => {
     ['no finite coordinates', file('ascii', '1 nan 3 4\n1 2 inf 4\n')],
     ['binary size mismatch', file('binary', new Uint8Array(33))],
     ['compressed invalid back-reference', file('binary_compressed', Uint8Array.of(2, 0, 0, 0, 32, 0, 0, 0, 32, 0))],
-    ['compressed oversized expansion', file('binary_compressed', Uint8Array.of(1, 0, 0, 0, 0, 0, 0, 64, 1))],
+    ['compressed size mismatch', file('binary_compressed', Uint8Array.of(1, 0, 0, 0, 64, 0, 0, 0, 1))],
     ['non-scalar x field', file('ascii', '0 0 1 1\n', 1, 'FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 2 1 1\n')],
   ])('rejects %s', async (_label, blob) => {
     await expect(readPcd(blob)).rejects.toThrow('PCD');
+  });
+
+  it('enforces file size, compressed decoded size, layout consistency, and LZF ratio limits while exempting streaming binary from decoded limit', async () => {
+    await expect(readPcd(file('binary_compressed', Uint8Array.of(1, 0, 0, 0, 64, 0, 0, 0, 1))))
+      .rejects.toThrow('压缩长度与文件或字段布局不一致');
+    const oversizedFile = file('binary', new Uint8Array(32));
+    Object.defineProperty(oversizedFile, 'size', { value: MAP_IMPORT_LIMITS.pcdBytes + 1 });
+    await expect(readPcd(oversizedFile)).rejects.toThrow(formatMapByteLimit(MAP_IMPORT_LIMITS.pcdBytes));
+
+    const overDecodedPoints = MAP_IMPORT_LIMITS.pcdDecodedBytes / 16 + 1;
+    await expect(readPcd(file('binary_compressed', new Uint8Array(12), overDecodedPoints)))
+      .rejects.toThrow(formatMapByteLimit(MAP_IMPORT_LIMITS.pcdDecodedBytes));
+
+    // Streaming uncompressed binary is checked against payload length, not the compressed decode cap.
+    await expect(readPcd(file('binary', new Uint8Array(32), overDecodedPoints)))
+      .rejects.toThrow('长度与文件头不一致');
+
+    // Layout-consistent 1024-byte uncompressed payload with 1-byte compressed body exceeds 88x LZF max ratio.
+    const ratioBomb = new Uint8Array(9);
+    const ratioView = new DataView(ratioBomb.buffer);
+    ratioView.setUint32(0, 1, true);
+    ratioView.setUint32(4, 1024, true);
+    await expect(readPcd(file('binary_compressed', ratioBomb, 64))).rejects.toThrow('压缩比');
   });
 });
 

@@ -35,11 +35,9 @@ export function readTomogram(bytes: Uint8Array): ImportedMapLayer {
   }
   const halfWidth = Math.floor(width / 2);
   const halfHeight = Math.floor(height / 2);
-  const xs = new Float32Array(width);
-  const ys = new Float32Array(height);
-  for (let i = 0; i < width; i++) xs[i] = (i - halfWidth) * resolution + cx;
-  for (let j = 0; j < height; j++) ys[j] = (j - halfHeight) * resolution + cy;
-  if (![xs[0], xs[width - 1], ys[0], ys[height - 1]].every(Number.isFinite)) {
+  const coordX = (i: number) => Math.fround((i - halfWidth) * resolution + cx);
+  const coordY = (j: number) => Math.fround((j - halfHeight) * resolution + cy);
+  if (![coordX(0), coordX(width - 1), coordY(0), coordY(height - 1)].every(Number.isFinite)) {
     throw new Error('PCT 地图坐标超出浮点渲染范围。');
   }
 
@@ -50,13 +48,14 @@ export function readTomogram(bytes: Uint8Array): ImportedMapLayer {
     : [1, channels, channels * sliceCount, channels * sliceCount * width];
   const scan = (slice: number, visit: (x: number, y: number, z: number, cost: number) => void) => {
     for (let i = 0; i < width; i++) {
+      const x = coordX(i);
       let offset = slice * sStep + i * xStep;
       for (let j = 0; j < height; j++, offset += yStep) {
         const elevation = data.read(3 * cStep + offset);
         if (!(elevation > -99)) continue;
         const z = Math.fround(elevation);
         const cost = Math.fround(data.read(offset));
-        if (Number.isFinite(z) && Number.isFinite(cost)) visit(xs[i], ys[j], z, cost);
+        if (Number.isFinite(z) && Number.isFinite(cost)) visit(x, coordY(j), z, cost);
       }
     }
   };

@@ -548,7 +548,7 @@ export function RobotViewport() {
         </div>
         <div className="wb-mono wb-hint" style={{ marginTop: 2 }}>
           {localMap
-            ? localMap.pcd && localMap.tomogram ? '文件坐标，对齐未验证' : `文件坐标 · ${LOCAL_MAP_FRAME}`
+            ? localMap.pcd && localMap.tomogram ? '叠加显示 · 文件坐标，对齐未验证' : `文件坐标 · ${LOCAL_MAP_FRAME}`
             : `frame: ${fixedFrame} · ${liveScene ? 'ROS Z-up' : '0.10 m/px · Z-up 分层防闪烁'}`}
         </div>
       </div>

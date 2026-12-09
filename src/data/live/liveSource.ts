@@ -38,6 +38,7 @@ const A2W_TOPIC_TYPES: Readonly<Record<string, string>> = {
   [A2W_TOPICS.lioCloud]: CLOUD_TYPE, [A2W_TOPICS.lioBodyCloud]: CLOUD_TYPE,
   [A2W_TOPICS.pcdRos]: CLOUD_TYPE, [A2W_TOPICS.tomogramRos]: CLOUD_TYPE,
   [A2W_TOPICS.trajectory]: PATH_TYPE, [A2W_TOPICS.pct]: PATH_TYPE, [A2W_TOPICS.pctRaw]: PATH_TYPE,
+  [A2W_TOPICS.loopMarkers]: MARKER_ARRAY_TYPE,
   [A2W_TOPICS.scan]: MARKER_TYPE,
   [A2W_TOPICS.velocity]: VELOCITY_TYPE,
 };

@@ -230,12 +230,12 @@ describe('Workbench Phase 1 integration', () => {
     const presets = screen.getByLabelText('配置预设');
     await user.selectOptions(presets, 'a2w_mapping');
     expect(screen.getByLabelText('固定坐标系')).toHaveValue('camera_init');
-    expect(subscribeLayers).toHaveBeenLastCalledWith(['/fast_lio/cloud_registered', '/path']);
+    expect(subscribeLayers).toHaveBeenLastCalledWith(['/fast_lio/cloud_registered', '/path', '/pgo/loop_markers']);
     expect(screen.getByRole('button', { name: '设置初始位姿' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '导航目标点' })).toBeDisabled();
 
     await user.click(screen.getByLabelText('切换图层 FAST-LIO 去畸变点云 显隐'));
-    expect(subscribeLayers).toHaveBeenLastCalledWith(['/path']);
+    expect(subscribeLayers).toHaveBeenLastCalledWith(['/path', '/pgo/loop_markers']);
 
     await user.selectOptions(presets, 'a2w_navigation');
     expect(screen.getByLabelText('固定坐标系')).toHaveValue('map');

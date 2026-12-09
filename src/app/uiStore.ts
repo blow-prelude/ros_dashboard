@@ -10,6 +10,7 @@ import type {
   LayerConfig,
   ManualConnectionDraft,
   PlannerParameterResult,
+  PointCloudLayerConfig,
   Pose2D,
   TeleopSettings,
 } from '@/data/contracts';
@@ -18,6 +19,8 @@ import { DEFAULT_TELEOP_SETTINGS } from '@/features/teleop/teleopConfig';
 import type { PresetId } from '@/config/presetRegistry';
 import type { PlannerOverlayId, PlannerOverlayStatus, PlannerServerId } from '@/config/a2wPlannerConfig';
 import { DISPLAY_CONFIG_LIMITS, type AddableLayerKind } from '@/config/displayConfig';
+import { LOCAL_MAP_LAYERS } from '@/config/localMapViewConfig';
+import type { LocalMapLayer } from '@/data/useDataSource';
 import {
   createSceneLayer, isFixedFrame, isLayerLabel, isLayerTopic, parseDisplayConfiguration,
   serializeDisplayConfiguration, type DisplayImportResult,
@@ -27,7 +30,6 @@ import { loadPersistedPrefs, savePersistedPrefs, type PresetPreferences } from '
 export type ViewportTool = 'pan' | 'rotate' | 'zoom' | 'pick_initial' | 'pick_goal';
 export type ViewMode = '3d' | '2d';
 export type SceneView = 'scene' | 'local_map';
-export type LocalMapLayer = 'pcd' | 'tomogram';
 export type LeftMergedTab = 'layers' | 'teleop';
 export type DrawerPanel = 'none' | 'teleop' | 'layers' | 'tasks';
 export type LayoutTier = 'wide' | 'laptop' | 'narrow';
@@ -72,7 +74,8 @@ export interface WorkbenchUiState {
   viewMode: ViewMode;
   sceneView: SceneView;
   localMapViewMode: ViewMode;
-  localMapLayers: Record<LocalMapLayer, boolean>;
+  localMapLayers: Record<LocalMapLayer, PointCloudLayerConfig>;
+  selectedLocalMapLayer: LocalMapLayer | null;
   activeTool: ViewportTool;
   followRobot: boolean;
   cameraResetSeq: number;
@@ -122,8 +125,10 @@ export interface WorkbenchUiState {
 
   setViewMode: (mode: ViewMode) => void;
   setSceneView: (view: SceneView) => void;
-  showImportedMap: () => void;
-  toggleLocalMapLayer: (layer: LocalMapLayer) => void;
+  showImportedMap: (layer: LocalMapLayer, overlay: boolean) => void;
+  setSelectedLocalMapLayer: (layer: LocalMapLayer | null) => void;
+  updateLocalMapLayer: (layer: LocalMapLayer, patch: Partial<Pick<PointCloudLayerConfig,
+    'visible' | 'pointSize' | 'opacity' | 'colorMode' | 'color' | 'sliceIndex'>>) => void;
   setActiveTool: (tool: ViewportTool) => void;
   setFollowRobot: (follow: boolean) => void;
   triggerCameraReset: () => void;
@@ -193,7 +198,8 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
   viewMode: initialPrefs.viewMode ?? '3d',
   sceneView: 'scene',
   localMapViewMode: '3d',
-  localMapLayers: { pcd: true, tomogram: true },
+  localMapLayers: LOCAL_MAP_LAYERS,
+  selectedLocalMapLayer: null,
   activeTool: 'pan',
   followRobot: false,
   cameraResetSeq: 0,
@@ -284,17 +290,19 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
     teleopEnabled: sceneView === 'local_map' ? false : state.teleopEnabled,
   })),
 
-  showImportedMap: () => set({
+  showImportedMap: (layer, overlay) => set((state) => ({
     sceneView: 'local_map',
-    localMapViewMode: '3d',
-    localMapLayers: { pcd: true, tomogram: true },
+    localMapViewMode: overlay ? state.localMapViewMode : '3d',
+    localMapLayers: overlay ? { ...state.localMapLayers, [layer]: LOCAL_MAP_LAYERS[layer] } : LOCAL_MAP_LAYERS,
+    selectedLocalMapLayer: layer,
     activeTool: 'pan',
     leftTab: 'layers',
     teleopEnabled: false,
-  }),
+  })),
 
-  toggleLocalMapLayer: (layer) => set((state) => ({
-    localMapLayers: { ...state.localMapLayers, [layer]: !state.localMapLayers[layer] },
+  setSelectedLocalMapLayer: (selectedLocalMapLayer) => set({ selectedLocalMapLayer }),
+  updateLocalMapLayer: (layer, patch) => set((state) => ({
+    localMapLayers: { ...state.localMapLayers, [layer]: { ...state.localMapLayers[layer], ...patch } },
   })),
 
   setActiveTool: (activeTool) => set({ activeTool }),

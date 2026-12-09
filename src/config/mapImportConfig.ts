@@ -2,10 +2,12 @@ export const LOCAL_MAP_FRAME = 'local_map';
 export const LOCAL_MAP_POINTS_PER_LAYER = 300_000;
 
 const MEBIBYTE = 1024 * 1024;
+const GIBIBYTE = 1024 * MEBIBYTE;
+
 export const MAP_IMPORT_LIMITS = {
-  pcdBytes: 256 * MEBIBYTE,
-  pickleBytes: 64 * MEBIBYTE,
-  pcdDecodedBytes: 256 * MEBIBYTE,
+  pcdBytes: 2 * GIBIBYTE,
+  pickleBytes: 1 * GIBIBYTE,
+  pcdDecodedBytes: 512 * MEBIBYTE,
   pcdChunkBytes: MEBIBYTE,
   pcdHeaderBytes: 64 * 1024,
   pcdColumns: 4096,
@@ -16,3 +18,9 @@ export const MAP_IMPORT_LIMITS = {
   pickleTextBytes: 128,
   tomogramSlices: 4096,
 } as const;
+
+export function formatMapByteLimit(bytes: number): string {
+  if (bytes >= GIBIBYTE && bytes % GIBIBYTE === 0) return `${bytes / GIBIBYTE} GiB`;
+  if (bytes % MEBIBYTE === 0) return `${bytes / MEBIBYTE} MiB`;
+  return `${(bytes / MEBIBYTE).toFixed(1)} MiB`;
+}

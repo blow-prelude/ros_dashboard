@@ -1,5 +1,8 @@
 import type { PointCloudLayerConfig } from '@/data/contracts';
+import type { LocalMapLayer } from '@/data/useDataSource';
 import { SCENE_THEME } from '@/config/themeConfig';
+
+export const LOCAL_MAP_LAYER_IDS = ['pcd', 'tomogram'] as const satisfies readonly LocalMapLayer[];
 
 export const LOCAL_MAP_LAYERS = {
   pcd: {
@@ -10,7 +13,7 @@ export const LOCAL_MAP_LAYERS = {
     id: 'local_tomogram', kind: 'pointcloud', topic: 'tomogram', label: 'PCT 层析地图',
     visible: true, colorMode: 'traversability', color: SCENE_THEME.pointCloudAlt, pointSize: 3, opacity: 0.85,
   },
-} as const satisfies Record<string, PointCloudLayerConfig>;
+} as const satisfies Record<LocalMapLayer, PointCloudLayerConfig>;
 
 export const LOCAL_MAP_VIEW = {
   fitPadding: 1.2,

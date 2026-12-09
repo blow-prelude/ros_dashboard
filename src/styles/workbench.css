@@ -645,6 +645,10 @@
   position: relative;
 }
 
+.wb-map-source .wb-segmented-btn {
+  white-space: nowrap;
+}
+
 .wb-map-tools {
   position: relative;
 }
@@ -664,6 +668,7 @@
   display: grid;
   min-width: max-content;
   gap: 4px;
+  z-index: 1;
 }
 
 .wb-map-feedback {
@@ -987,6 +992,47 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.wb-local-map-layers > .wb-layer-item {
+  flex-shrink: 0;
+}
+
+.wb-local-map-layer-button {
+  display: flex;
+  align-items: center;
+  text-align: start;
+  flex: 1;
+  min-width: 0;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.wb-local-map-layer-button > svg {
+  flex-shrink: 0;
+  color: var(--color-secondary);
+}
+
+.wb-local-map-layer-button > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-local-map-layer-button > span > span {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.wb-local-height-scale {
+  height: 6px;
+  border-radius: var(--radius-sm);
 }
 
 .wb-range {

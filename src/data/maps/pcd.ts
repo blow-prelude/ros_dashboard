@@ -1,4 +1,4 @@
-import { LOCAL_MAP_FRAME, LOCAL_MAP_POINTS_PER_LAYER, MAP_IMPORT_LIMITS } from '@/config/mapImportConfig';
+import { formatMapByteLimit, LOCAL_MAP_FRAME, LOCAL_MAP_POINTS_PER_LAYER, MAP_IMPORT_LIMITS } from '@/config/mapImportConfig';
 import { MapBounds } from './mapGeometry';
 import type { ImportedMapLayer } from './mapImportTypes';
 import { readLzf } from './lzf';
@@ -164,10 +164,13 @@ async function readAscii(file: Blob, header: Header, write: PointWriter) {
 async function readBinary(file: Blob, header: Header, write: PointWriter) {
   const { encoding, points, stride, offset, x, y, z, intensity } = header;
   const size = points * stride;
-  if (size > MAP_IMPORT_LIMITS.pcdDecodedBytes) {
-    throw new Error(`PCD 二进制数据超过 ${MAP_IMPORT_LIMITS.pcdDecodedBytes / 1024 ** 2} MiB 上限。`);
+  if (!Number.isSafeInteger(size) || size <= 0) {
+    throw new Error('PCD 二进制数据长度超出有效范围。');
   }
   if (encoding === 'binary_compressed') {
+    if (size > MAP_IMPORT_LIMITS.pcdDecodedBytes) {
+      throw new Error(`PCD 压缩解压数据超过 ${formatMapByteLimit(MAP_IMPORT_LIMITS.pcdDecodedBytes)} 上限。`);
+    }
     const view = await readLzf(file, offset, size);
     for (let point = 0; point < points; point++) {
       write(
@@ -193,7 +196,7 @@ async function readBinary(file: Blob, header: Header, write: PointWriter) {
 
 export async function readPcd(file: Blob): Promise<ImportedMapLayer> {
   const { pcdBytes, pcdHeaderBytes } = MAP_IMPORT_LIMITS;
-  if (file.size > pcdBytes) throw new Error(`PCD 文件超过 ${pcdBytes / 1024 ** 2} MiB 上限。`);
+  if (file.size > pcdBytes) throw new Error(`PCD 文件超过 ${formatMapByteLimit(pcdBytes)} 上限。`);
   const header = parseHeader(new Uint8Array(await file.slice(0, pcdHeaderBytes).arrayBuffer()));
   const limit = Math.min(header.points, LOCAL_MAP_POINTS_PER_LAYER);
   const positions = new Float32Array(limit * 3);

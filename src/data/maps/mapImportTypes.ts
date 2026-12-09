@@ -10,12 +10,20 @@ export interface ImportedMapLayer {
   bounds: LocalMapBounds;
 }
 
-export interface LocalMap {
-  name: string;
-  pcd?: PointCloudData;
-  tomogram?: PointCloudData;
-  bounds: LocalMapBounds;
+export type LocalMapLayer = 'pcd' | 'tomogram';
+
+export interface ImportedMapFile extends ImportedMapLayer {
+  fileName: string;
 }
+
+type MapFiles<T> = { pcd: T; tomogram?: T } | { pcd?: undefined; tomogram: T };
+
+export type LocalMapFiles = MapFiles<ImportedMapFile>;
+
+export type LocalMap = LocalMapFiles & {
+  name: string;
+  bounds: LocalMapBounds;
+};
 
 export interface LocalMapSnapshot {
   status: 'idle' | 'loading' | 'ready' | 'error';
@@ -23,10 +31,6 @@ export interface LocalMapSnapshot {
   map?: LocalMap;
 }
 
-export interface MapWorkerRequest {
-  name: string;
-  pcd?: File;
-  tomogram?: File;
-}
+export type MapWorkerRequest = MapFiles<File>;
 
-export type MapWorkerResponse = { map: LocalMap } | { error: string };
+export type MapWorkerResponse = { files: LocalMapFiles } | { error: string };

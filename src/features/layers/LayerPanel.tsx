@@ -16,18 +16,17 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
-import { useUiStore, type LocalMapLayer } from '@/app/uiStore';
+import { useUiStore } from '@/app/uiStore';
 import {
   DISPLAY_CONFIG_LIMITS, LAYER_ADD_OPTIONS, LAYER_PROPERTY_BOUNDS, ROS_TOPIC_NAME_PATTERN,
   TF_FRAME_NAME_PATTERN, TF_FRAME_SCOPES, type AddableLayerKind,
 } from '@/config/displayConfig';
-import { LOCAL_MAP_LAYERS } from '@/config/localMapViewConfig';
 import { SCENE_THEME } from '@/config/themeConfig';
 import { A2W_TOPICS } from '@/config/unitreeA2wConfig';
 import { PHASE_NOTICES } from '@/config/workbenchConfig';
 import type { LayerConfig, LayerKind, PointCloudLayerConfig, TopicMeta } from '@/data/contracts';
 import {
-  getPersistentSceneTransform, getTfDisplayFrames, useDataSource, useLocalMapSnapshot, useSourceTopics,
+  getPersistentSceneTransform, getTfDisplayFrames, useDataSource, useSourceTopics,
 } from '@/data/useDataSource';
 import { isPresetId, LIVE_PROFILES, matchesLivePreset, PRESET_IDS, WORKBENCH_PRESETS } from '@/config/presetRegistry';
 import {
@@ -37,7 +36,9 @@ import {
   evaluateLayerTopicBinding,
   POINT_CLOUD_COLOR_PRESETS,
 } from './layerConfig';
-import { DisplayConfigActions, EditableChoice, TextSetting } from './SceneLayerSettings';
+import { DisplayConfigActions, EditableChoice, LayerRange, TextSetting } from './SceneLayerSettings';
+import { formatOpacity, formatPixels } from './layerFormatting';
+import { LocalMapLayers } from './LocalMapLayers';
 
 const LAYER_ICONS: Record<LayerKind, typeof Box> = {
   robot_model: Box,
@@ -62,34 +63,6 @@ interface LayerPanelProps {
 export function LayerPanel({ embeddedInTab = false }: LayerPanelProps) {
   const localMapOpen = useUiStore((s) => s.sceneView === 'local_map');
   return localMapOpen ? <LocalMapLayers embeddedInTab={embeddedInTab} /> : <SceneLayers embeddedInTab={embeddedInTab} />;
-}
-
-function LocalMapLayers({ embeddedInTab }: LayerPanelProps) {
-  const { map } = useLocalMapSnapshot();
-  const layers = useUiStore((s) => s.localMapLayers);
-  const toggle = useUiStore((s) => s.toggleLocalMapLayer);
-  const content = (
-    <div className="wb-panel-body">
-      {map && (Object.keys(LOCAL_MAP_LAYERS) as LocalMapLayer[]).map((name) => {
-        const cloud = map[name];
-        if (!cloud) return null;
-        const { label } = LOCAL_MAP_LAYERS[name];
-        return (
-          <label key={name} className="wb-layer-item wb-layer-row">
-            <input type="checkbox" aria-label={`切换图层 ${label} 显隐`} checked={layers[name]}
-              onChange={() => toggle(name)} />
-            <Cloud size={15} aria-hidden="true" />
-            <span>{label} <span className="wb-hint">{cloud.pointCount.toLocaleString()} 点</span></span>
-          </label>
-        );
-      })}
-    </div>
-  );
-  if (embeddedInTab) return content;
-  return <section className="wb-panel" aria-label="本地地图图层栏">
-    <div className="wb-panel-header"><span className="wb-panel-title">本地地图图层</span></div>
-    {content}
-  </section>;
 }
 
 function SceneLayers({ embeddedInTab }: LayerPanelProps) {
@@ -498,35 +471,6 @@ function SceneLayers({ embeddedInTab }: LayerPanelProps) {
       </div>
       {body}
     </section>
-  );
-}
-
-function formatOpacity(value: number) {
-  return `${Math.round(value * 100)}%`;
-}
-
-function formatPixels(value: number) {
-  return `${value.toFixed(1)} px`;
-}
-
-interface LayerRangeProps {
-  label: string;
-  value: number;
-  format: (value: number) => string;
-  bounds: { min: number; max: number; step: number };
-  onChange: (value: number) => void;
-}
-
-function LayerRange({ label, value, format, bounds, onChange }: LayerRangeProps) {
-  return (
-    <label>
-      <span className="wb-kv-row">
-        <span className="wb-hint">{label}</span>
-        <span className="wb-mono" aria-hidden="true">{format(value)}</span>
-      </span>
-      <input type="range" className="wb-range" {...bounds} value={value}
-        onChange={(event) => onChange(Number(event.target.value))} />
-    </label>
   );
 }
 

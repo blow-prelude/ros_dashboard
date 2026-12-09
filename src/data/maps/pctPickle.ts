@@ -1,4 +1,4 @@
-import { MAP_IMPORT_LIMITS } from '@/config/mapImportConfig';
+import { formatMapByteLimit, MAP_IMPORT_LIMITS } from '@/config/mapImportConfig';
 
 type FloatingSize = 2 | 4 | 8;
 
@@ -183,7 +183,7 @@ function readDtypeState(target: Value, state: Value): void {
 /** Interprets the PCT data schema with inert tags and fixed numeric readers. */
 export function readPctRecord(bytes: Uint8Array): ReadonlyMap<string, Value> {
   if (bytes.byteLength > MAP_IMPORT_LIMITS.pickleBytes) {
-    fail(`文件超过 ${MAP_IMPORT_LIMITS.pickleBytes / 1024 ** 2} MiB 上限`);
+    fail(`文件超过 ${formatMapByteLimit(MAP_IMPORT_LIMITS.pickleBytes)} 上限`);
   }
   const input = new Input(bytes);
   if (input.byte() !== 0x80 || input.byte() !== 5) fail('要求协议 5');

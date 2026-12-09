@@ -41,6 +41,7 @@ export const A2W_TOPICS = {
   lioCloud: '/fast_lio/cloud_registered',
   lioBodyCloud: '/fast_lio/cloud_registered_body',
   trajectory: '/path',
+  loopMarkers: '/pgo/loop_markers',
   pcd: 'asset://pcd',
   pcdRos: '/localizer/map_cloud',
   tomogram: 'asset://tomogram',
@@ -74,6 +75,10 @@ export const A2W_PRESETS = {
       {
         id: 'a2w_lio_traj', kind: 'path', label: '建图移动路径', visible: true,
         topic: A2W_TOPICS.trajectory, lineWidth: 3, showLocalPath: false, preserveZ: true, color: '#28dc5a',
+      },
+      {
+        id: 'a2w_pgo_loops', kind: 'markers', label: 'PGO 回环', visible: true,
+        topic: A2W_TOPICS.loopMarkers, opacity: 1,
       },
     ],
   },
