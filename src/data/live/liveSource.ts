@@ -1,13 +1,15 @@
 import { A2W_SCENE } from '@/config/a2wViewportConfig';
 import { GO2_SIM_DEVICE_ID, GO2_SIM_LIVE_CONFIG, GO2_SIM_SCENE, GO2_SIM_TOPICS, GO2_SIM_TOPIC_TYPES } from '@/config/go2SimConfig';
+import { MAP_SAVE_CONFIG, MAP_SAVE_PREFIXES, MAP_SAVE_UNAVAILABLE } from '@/config/mapSaveConfig';
 import { A2W_LIVE_CONFIG, A2W_TOPICS } from '@/config/unitreeA2wConfig';
 import { NETWORK_VALIDATION } from '@/config/workbenchConfig';
 import type {
-  ConnectionStatus, DeviceProfile, HardwareMetrics, LiveProfileId, MapPoseState, OccupancyGridData, PathData, PointCloudData,
+  ConnectionStatus, DeviceProfile, HardwareMetrics, LiveProfileId, MapPoseState, MapSaveRequest, OccupancyGridData, PathData, PointCloudData,
   Pose2D, Pose3D, RobotDataSource, RobotTelemetrySnapshot, SceneMarker, SceneSnapshot, TopicMeta, Twist2D,
 } from '@/data/contracts';
 import { FoxgloveClient, type FoxgloveChannel, type FoxgloveSocketFactory } from './foxgloveClient';
 import { loadMapAssets } from './mapAssetClient';
+import { MapSaveClient } from './mapSaveClient';
 import { loadPlannerParameters } from './plannerParamsClient';
 import {
   decodeAlignment, decodeClock, decodeLaserScan, decodeMarker, decodeOccupancyGrid, decodeOdometry, decodePath,
@@ -118,6 +120,8 @@ export class LiveRobotDataSource implements RobotDataSource {
   private readonly device: DeviceProfile;
   private readonly devices: readonly DeviceProfile[];
   private readonly endpoint: URL | undefined;
+  private readonly mapSaver: MapSaveClient | null;
+  private readonly mapSaveRequests = new Set<AbortController>();
   private lastFrameSignature = '';
   private readonly cloudBuffers = new Map<string, CloudDecodeBuffers>();
   private readonly statusSubscribers = new Set<(status: ConnectionStatus, device: DeviceProfile | null) => void>();
@@ -164,6 +168,8 @@ export class LiveRobotDataSource implements RobotDataSource {
 
   constructor(private readonly options: LiveSourceOptions = {}) {
     this.liveProfile = options.profile ?? 'a2w';
+    const mapSavePrefix = MAP_SAVE_PREFIXES[this.liveProfile];
+    this.mapSaver = mapSavePrefix ? new MapSaveClient(mapSavePrefix, options.fetcher) : null;
     this.simulation = this.liveProfile === 'go2_sim';
     this.a2w = this.liveProfile === 'a2w';
     const generic = this.liveProfile === 'generic';
@@ -224,6 +230,49 @@ export class LiveRobotDataSource implements RobotDataSource {
       clearTimeout(timeout);
       signal?.removeEventListener('abort', abort);
       connection.removeEventListener('abort', abort);
+    }
+  }
+
+  getMapSaveStatus(signal?: AbortSignal) {
+    return this.runMapSaveRequest(MAP_SAVE_CONFIG.statusTimeoutMs, signal, (client, request) => client.status(request));
+  }
+
+  startMapSave(input: MapSaveRequest, signal?: AbortSignal) {
+    return this.runMapSaveRequest(MAP_SAVE_CONFIG.requestTimeoutMs, signal, (client, request) => client.startJob(input, request));
+  }
+
+  getMapSaveJob(jobId: string, signal?: AbortSignal) {
+    return this.runMapSaveRequest(MAP_SAVE_CONFIG.requestTimeoutMs, signal, (client, request) => client.getJob(jobId, request));
+  }
+
+  cancelMapSaveJob(jobId: string, signal?: AbortSignal) {
+    return this.runMapSaveRequest(MAP_SAVE_CONFIG.requestTimeoutMs, signal, (client, request) => client.cancelJob(jobId, request));
+  }
+
+  private async runMapSaveRequest<T>(
+    timeoutMs: number, signal: AbortSignal | undefined, run: (client: MapSaveClient, signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    if (!this.mapSaver) throw new Error(MAP_SAVE_UNAVAILABLE.unsupported);
+    if (this.status !== 'connected') throw new Error(MAP_SAVE_UNAVAILABLE.disconnected);
+    signal?.throwIfAborted();
+    const generation = this.generation;
+    const request = new AbortController();
+    const abort = () => request.abort(signal?.reason);
+    const timeout = setTimeout(() => request.abort(new Error('地图保存请求超时')), timeoutMs);
+    this.mapSaveRequests.add(request);
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      const result = await run(this.mapSaver, request.signal);
+      if (generation !== this.generation) request.abort();
+      request.signal.throwIfAborted();
+      return result;
+    } catch (error) {
+      request.signal.throwIfAborted();
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+      signal?.removeEventListener('abort', abort);
+      this.mapSaveRequests.delete(request);
     }
   }
 
@@ -500,8 +549,13 @@ export class LiveRobotDataSource implements RobotDataSource {
   private setStatus(status: ConnectionStatus, note: string) {
     this.status = status;
     this.note = note;
-    if (status === 'disconnected') this.parameterSession.abort();
-    else if (this.parameterSession.signal.aborted) this.parameterSession = new AbortController();
+    if (status === 'disconnected') {
+      this.parameterSession.abort();
+      for (const request of this.mapSaveRequests) request.abort();
+      this.mapSaveRequests.clear();
+    } else if (this.parameterSession.signal.aborted) {
+      this.parameterSession = new AbortController();
+    }
     this.syncTelemetryTimer();
     this.publishTelemetry();
     for (const listener of this.statusSubscribers) listener(status, this.getActiveDevice());

@@ -129,7 +129,7 @@ describe('Workbench Phase 1 integration', () => {
     source.dispose();
   });
 
-  it('keeps the disabled map save in the scene menu and separates PiP from image projection', async () => {
+  it('shows unavailable save formats in the scene menu and separates PiP from image projection', async () => {
     const user = userEvent.setup();
     const source = new MockRobotDataSource('rover-01');
     render(<App dataSource={source} />);
@@ -138,13 +138,17 @@ describe('Workbench Phase 1 integration', () => {
     const taskPanel = screen.getByRole('region', { name: '任务控制栏' });
     const mapTools = within(toolbar).getByRole('button', { name: '地图工具' });
     await user.click(mapTools);
-    expect(within(toolbar).getByRole('button', { name: /保存地图/ })).toBeDisabled();
-    expect(within(toolbar).getByRole('button', { name: '加载地图' })).toBeEnabled();
-    expect(within(taskPanel).queryByRole('button', { name: /保存地图/ })).toBeNull();
+    const menu = screen.getByRole('menu', { name: '地图工具' });
+    expect(within(menu).getByRole('menuitem', { name: '加载地图' })).toBeEnabled();
+    await user.hover(within(menu).getByRole('menuitem', { name: '保存地图' }));
+    const formats = screen.getByRole('menu', { name: '地图保存格式' });
+    expect(within(formats).getByRole('menuitem', { name: '保存 PCD' })).toHaveAttribute('aria-disabled', 'true');
+    expect(within(formats).getByRole('menuitem', { name: '保存 Pickle' })).toHaveAccessibleDescription('演示模式不支持保存到被控端');
+    expect(within(taskPanel).queryByRole('menuitem', { name: '保存地图' })).toBeNull();
     const picker = within(toolbar).getByLabelText('选择本地地图文件');
     expect(picker).toHaveAttribute('multiple');
     expect(picker).toHaveAttribute('accept', '.pcd,.pickle');
-    await user.keyboard('{Escape}');
+    await user.keyboard('{Escape}{Escape}');
     expect(mapTools).toHaveFocus();
 
     // PiP camera & calibrated-only 3D image layer coexist with distinct responsibilities

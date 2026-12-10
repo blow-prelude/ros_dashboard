@@ -339,6 +339,94 @@ export interface ManualConnectionDraft {
   videoChannel: 'go2rtc_webrtc' | 'ros_compressed';
 }
 
+export type MapSaveFormat = 'pcd' | 'pickle';
+export type MapSaveSource = 'live_mapping' | 'existing_pcd';
+export type MapSaveJobStatus =
+  | 'queued' | 'saving_pcd' | 'building_tomogram' | 'committing'
+  | 'succeeded' | 'failed' | 'cancelled' | 'indeterminate';
+
+export interface MapSaveConflictItem {
+  relativePath: string;
+  sizeBytes: number;
+  mtimeIso: string;
+  versionToken: string;
+}
+
+export interface MapSaveArtifact {
+  kind: 'pcd' | 'pickle' | 'metadata';
+  relativePath: string;
+  sizeBytes: number;
+  sha256Prefix: string;
+  pointCount?: number;
+  sliceCount?: number;
+  resolution?: number;
+}
+
+export interface MapSaveJob {
+  jobId: string;
+  clientRequestId: string;
+  format: MapSaveFormat;
+  mapName: string;
+  source: MapSaveSource;
+  scene?: string;
+  cancelRequested: boolean;
+  status: MapSaveJobStatus;
+  stageLabel: string;
+  startedAt: string;
+  finishedAt?: string;
+  elapsedSec: number;
+  artifacts: readonly MapSaveArtifact[];
+  warning?: string;
+  error?: { code: string; message: string; conflicts?: readonly MapSaveConflictItem[] };
+}
+
+export interface MapSaveCapabilityStatus {
+  supported: boolean;
+  robotInstanceId: string;
+  defaultPaths: { pcdDirLabel: string; pickleDirLabel: string };
+  pcdExport: {
+    ready: boolean;
+    activeStrategy: 'pgo_save_maps' | 'trigger_service' | 'pointcloud_topic' | null;
+    sourceDescription: string;
+    coverageNote?: string;
+    requiresNodeSourceOverwriteConfirm: boolean;
+  };
+  tomogram: {
+    available: boolean;
+    backend: 'cupy' | 'numpy_cpu' | null;
+    defaultScene: string | null;
+    scenes: readonly string[];
+    unavailableReason: string | null;
+  };
+  activeJob: MapSaveJob | null;
+  recentJobs: readonly MapSaveJob[];
+}
+
+export interface MapSaveRequest {
+  clientRequestId: string;
+  expectedRobotInstanceId: string;
+  format: MapSaveFormat;
+  mapName: string;
+  overwrite: boolean;
+  expectedConflictVersions?: Readonly<Record<string, string>>;
+  allowOverwriteNodeSource?: boolean;
+  source: MapSaveSource;
+  scene?: string;
+}
+
+export class MapSaveHttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string,
+    readonly conflicts?: readonly MapSaveConflictItem[],
+    readonly jobId?: string,
+  ) {
+    super(message);
+    this.name = 'MapSaveHttpError';
+  }
+}
+
 export interface RobotDataSource {
   readonly mode: DataMode;
   readonly liveProfile?: LiveProfileId;
@@ -363,6 +451,10 @@ export interface RobotDataSource {
   getConnectionMessage?(): string;
   reloadMap?(): void;
   queryParameters?(serverId: 'pct' | 'scan', signal?: AbortSignal): Promise<PlannerParameterResult>;
+  getMapSaveStatus?(signal?: AbortSignal): Promise<MapSaveCapabilityStatus>;
+  startMapSave?(request: MapSaveRequest, signal?: AbortSignal): Promise<MapSaveJob>;
+  getMapSaveJob?(jobId: string, signal?: AbortSignal): Promise<MapSaveJob>;
+  cancelMapSaveJob?(jobId: string, signal?: AbortSignal): Promise<MapSaveJob>;
   getTelemetrySnapshot(): RobotTelemetrySnapshot;
   subscribeTelemetry(cb: (snapshot: RobotTelemetrySnapshot) => void): () => void;
 
