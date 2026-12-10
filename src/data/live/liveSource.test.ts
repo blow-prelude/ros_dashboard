@@ -1,4 +1,5 @@
-import { expect, it, vi } from 'vitest';
+﻿import { expect, it, vi } from 'vitest';
+import { CdrReader } from './cdr';
 import type { FoxgloveChannel, FoxgloveSocket } from './foxgloveClient';
 import { LiveRobotDataSource } from './liveSource';
 
@@ -10,7 +11,12 @@ class ReplaySocket implements FoxgloveSocket {
   onerror: FoxgloveSocket['onerror'] = null;
   onmessage: FoxgloveSocket['onmessage'] = null;
   sent: Record<string, unknown>[] = [];
-  send(json: string) { this.sent.push(JSON.parse(json)); }
+  published: Uint8Array[] = [];
+  send(message: string | ArrayBuffer | ArrayBufferView) {
+    if (typeof message === 'string') this.sent.push(JSON.parse(message));
+    else if (message instanceof Uint8Array) this.published.push(message.slice());
+    else throw new Error('Expected a Uint8Array client message');
+  }
   close() {}
   server(data: unknown) {
     this.onmessage?.(new MessageEvent('message', {
@@ -21,9 +27,9 @@ class ReplaySocket implements FoxgloveSocket {
     { id: 7, topic: '/tf_static', schemaName: 'tf2_msgs/msg/TFMessage', encoding: 'cdr' },
     { id: 8, topic: '/pct_path', schemaName: 'nav_msgs/msg/Path', encoding: 'cdr' },
     { id: 9, topic: '/local_planner/optimal_path', schemaName: 'visualization_msgs/msg/Marker', encoding: 'cdr' },
-  ]) {
+  ], serverInfo: { capabilities: string[]; supportedEncodings?: string[] } = { capabilities: ['time'] }) {
     this.onopen?.(new Event('open'));
-    this.server({ op: 'serverInfo', capabilities: ['time'], sessionId: 'one' });
+    this.server({ op: 'serverInfo', sessionId: 'one', ...serverInfo });
     this.server({ op: 'advertise', channels });
   }
   subscriptions() {
@@ -180,8 +186,264 @@ class RosFrame {
   pose(x: number, y: number, z: number) {
     for (const value of [x, y, z, 0, 0, 0, 1]) this.f64(value);
   }
-  done() { return this.buffer.slice(0, 13 + this.offset); }
+  done(timestampNs = 0n) {
+    this.wire.setBigUint64(5, timestampNs, true);
+    return this.buffer.slice(0, 13 + this.offset);
+  }
 }
+
+const goal = { frameId: 'map', x: 1.25, y: -2.5, z: 0.75 };
+const goalGateway = { capabilities: ['time', 'clientPublish'], supportedEncodings: ['cdr'] };
+const alignmentChannel: FoxgloveChannel = {
+  id: 31, topic: '/localizer/alignment', encoding: 'cdr', schemaName: 'localizer_interfaces/msg/Alignment',
+};
+const goalChannels: FoxgloveChannel[] = [
+  { id: 32, topic: '/tf_static', encoding: 'cdr', schemaName: 'tf2_msgs/msg/TFMessage' },
+  { id: 33, topic: '/tf', encoding: 'cdr', schemaName: 'tf2_msgs/msg/TFMessage' },
+  { id: 34, topic: '/pct_path', encoding: 'cdr', schemaName: 'nav_msgs/msg/Path' },
+];
+
+function a2wGoalReplay() {
+  const socket = new ReplaySocket();
+  const source = new LiveRobotDataSource({ socketFactory: () => socket });
+  function frame(channelId: number) {
+    const subscription = socket.subscriptions().reverse().find(({ channelId: id }) => id === channelId);
+    if (!subscription) throw new Error(`No subscription for channel ${channelId}`);
+    return new RosFrame(subscription.id);
+  }
+  return {
+    source, socket,
+    open(localizerMode = false) {
+      source.connect('unitree-a2w');
+      socket.announce(localizerMode ? [...goalChannels, alignmentChannel] : goalChannels, goalGateway);
+    },
+    alignment(seconds: number, state = 4, generation = 1n, sequence = 1n) {
+      const message = frame(alignmentChannel.id);
+      message.string('session'); message.string('map');
+      message.u64(generation); message.u64(1n); message.u64(sequence); message.u8(state);
+      message.stamp(seconds); message.stamp(0); message.stamp(8); message.stamp(8);
+      message.header('camera_init', seconds); message.string('map'); message.pose(0, 0, 0);
+      socket.server(message.done(30_000_000_000n));
+    },
+    tf(parent: string, child: string, timestampNs: bigint, isStatic = false) {
+      const message = frame(isStatic ? 32 : 33);
+      message.u32(1); message.header(parent, 3); message.string(child); message.pose(0, 0, 0);
+      socket.server(message.done(timestampNs));
+    },
+    serverTime(timestampNs: bigint) {
+      const packet = new ArrayBuffer(9);
+      const view = new DataView(packet);
+      view.setUint8(0, 2);
+      view.setBigUint64(1, timestampNs, true);
+      socket.server(packet);
+    },
+    path(timestampNs: bigint) {
+      const message = frame(34);
+      message.header('map', 3); message.u32(0);
+      socket.server(message.done(timestampNs));
+    },
+  };
+}
+
+it('publishes exactly one framed PointStamped from the A2W alignment clock and notifies on cooldown', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  const { source, socket, open, alignment } = a2wGoalReplay();
+  try {
+    open(true);
+    expect(source.getConnectionMessage()).toBe('A2W 网关（支持目标下发） · foxglove.sdk.v1');
+    alignment(12.125);
+    vi.advanceTimersByTime(250);
+    expect(source.getGoalPublishAvailability()).toEqual({
+      ready: true, gatewaySupported: true, topic: '/clicked_point', frameId: 'map',
+    });
+    const onGoalState = vi.fn(() => source.getGoalPublishAvailability().blockReason);
+    source.subscribeTopics(onGoalState);
+    expect(source.publishNavGoal(goal)).toMatchObject({
+      ok: true, goal, topic: '/clicked_point', rosStampNs: 12_375_000_000n,
+      message: '已下发 /clicked_point，等待导航栈规划',
+    });
+    const announce = socket.sent.find(({ op }) => op === 'advertise');
+    expect(announce).toEqual({ op: 'advertise', channels: [
+      { id: 1, topic: '/clicked_point', encoding: 'cdr', schemaName: 'geometry_msgs/msg/PointStamped' },
+    ] });
+    expect(socket.published).toHaveLength(1);
+    const [frame] = socket.published;
+    expect(frame.slice(0, 5)).toEqual(Uint8Array.of(1, 1, 0, 0, 0));
+    const reader = new CdrReader(frame.subarray(5));
+    expect(reader.header()).toEqual({ frame_id: 'map', stamp: { sec: 12, nanosec: 375_000_000 } });
+    expect([reader.f64(), reader.f64(), reader.f64()]).toEqual([goal.x, goal.y, goal.z]);
+    expect(reader.remaining).toBe(0);
+    expect(onGoalState).toHaveLastReturnedWith('cooldown');
+    expect(source.getGoalPublishAvailability()).toMatchObject({ blockReason: 'cooldown', cooldownRemainingMs: 500 });
+    expect(source.publishNavGoal(goal)).toMatchObject({ ok: false, blockReason: 'cooldown' });
+    expect(socket.published).toHaveLength(1);
+    vi.advanceTimersByTime(500);
+    expect(onGoalState).toHaveLastReturnedWith(undefined);
+    expect(source.getGoalPublishAvailability().ready).toBe(true);
+  } finally {
+    source.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it('requires valid localizer alignment even when map TF and server time are already available', () => {
+  const { source, socket, open, alignment, tf, serverTime } = a2wGoalReplay();
+  try {
+    expect(source.publishNavGoal(goal)).toMatchObject({ ok: false, blockReason: 'disconnected' });
+    open(true);
+    tf('camera_init', 'map', 0n, true);
+    serverTime(12_000_000_000n);
+    expect(source.publishNavGoal(goal)).toMatchObject({ ok: false, blockReason: 'waiting_alignment' });
+    alignment(12, 3);
+    expect(source.publishNavGoal(goal)).toMatchObject({ ok: false, blockReason: 'waiting_alignment' });
+    expect(socket.published).toEqual([]);
+  } finally {
+    source.dispose();
+  }
+});
+
+it('requires map TF in static mode and timestamps goals from the dynamic Foxglove envelope', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  const { source, open, tf } = a2wGoalReplay();
+  try {
+    open();
+    tf('camera_init', 'body', 11_500_000_000n);
+    expect(source.publishNavGoal(goal)).toMatchObject({ ok: false, blockReason: 'missing_map_frame' });
+    tf('camera_init', 'map', 0n, true);
+    vi.advanceTimersByTime(100);
+    expect(source.publishNavGoal(goal)).toMatchObject({ ok: true, rosStampNs: 11_600_000_000n });
+  } finally {
+    source.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it('requires a recent ROS clock sample and ignores latched data and browser wall time', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance', 'Date'] });
+  const { source, socket, open, tf, path, serverTime } = a2wGoalReplay();
+  try {
+    vi.setSystemTime(new Date('2026-12-10T10:00:00Z'));
+    source.setLayerTopics(['/pct_path']);
+    open();
+    tf('camera_init', 'map', 15_000_000_000n, true);
+    path(15_000_000_000n);
+    tf('camera_init', 'body', 0n);
+    serverTime(0n);
+    serverTime(0xffff_ffff_ffff_ffffn);
+    expect(source.publishNavGoal(goal)).toMatchObject({ ok: false, blockReason: 'waiting_clock' });
+    serverTime(15_000_000_000n);
+    expect(source.getGoalPublishAvailability().ready).toBe(true);
+    vi.advanceTimersByTime(2501);
+    expect(source.publishNavGoal(goal)).toMatchObject({ ok: false, blockReason: 'waiting_clock' });
+    expect(socket.published).toEqual([]);
+  } finally {
+    source.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  { x: 500.1 }, { y: -500.1 }, { z: 100.1 }, { x: NaN }, { y: Infinity }, { frameId: 'camera_init' },
+])('rejects invalid A2W goal coordinates %#', (invalid) => {
+  const { source, socket, open, alignment } = a2wGoalReplay();
+  try {
+    open(true);
+    alignment(12);
+    expect(source.publishNavGoal({ ...goal, ...invalid })).toMatchObject({ ok: false, blockReason: 'invalid_coordinates' });
+    expect(socket.sent.some(({ op }) => op === 'advertise')).toBe(false);
+  } finally {
+    source.dispose();
+  }
+});
+
+it('reanchors on a ROS rewind during localization and clears the goal clock and cooldown on reconnect', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  const { source, open, alignment, serverTime } = a2wGoalReplay();
+  try {
+    open(true);
+    alignment(12);
+    vi.advanceTimersByTime(100);
+    serverTime(12_050_000_000n);
+    expect(source.publishNavGoal(goal)).toMatchObject({ ok: true, rosStampNs: 12_100_000_000n });
+    vi.advanceTimersByTime(500);
+    serverTime(2_000_000_000n);
+    expect(source.publishNavGoal(goal)).toMatchObject({ ok: true, rosStampNs: 2_000_000_000n });
+    open(true);
+    expect(source.publishNavGoal(goal)).toMatchObject({ ok: false, blockReason: 'waiting_alignment' });
+    alignment(3);
+    expect(source.publishNavGoal(goal)).toMatchObject({ ok: true, rosStampNs: 3_000_000_000n });
+  } finally {
+    source.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it('can retry an A2W goal immediately after a failed wire send', () => {
+  const { source, socket, open, alignment } = a2wGoalReplay();
+  try {
+    open(true);
+    alignment(12);
+    const send = socket.send.bind(socket);
+    vi.spyOn(socket, 'send').mockImplementation((message) => {
+      if (typeof message !== 'string') throw new Error('socket send failed');
+      send(message);
+    });
+    expect(source.publishNavGoal(goal)).toMatchObject({ ok: false, blockReason: 'send_failed' });
+    expect(source.getGoalPublishAvailability().ready).toBe(true);
+    vi.mocked(socket.send).mockRestore();
+    expect(source.publishNavGoal(goal).ok).toBe(true);
+    expect(socket.sent.filter(({ op }) => op === 'advertise')).toHaveLength(1);
+    expect(socket.published).toHaveLength(1);
+  } finally {
+    source.dispose();
+  }
+});
+
+it('keeps an older A2W gateway connected in read-only mode', () => {
+  const { source, socket } = a2wGoalReplay();
+  try {
+    source.connect('unitree-a2w');
+    socket.announce();
+    expect(source.getStatus()).toBe('connected');
+    expect(source.getConnectionMessage()).toContain('只读');
+    expect(source.getGoalPublishAvailability()).toMatchObject({
+      ready: false, gatewaySupported: false, blockReason: 'unsupported_gateway',
+    });
+    expect(source.publishNavGoal(goal)).toMatchObject({ ok: false, blockReason: 'unsupported_gateway' });
+  } finally {
+    source.dispose();
+  }
+});
+
+it('refreshes the A2W connection label when the gateway changes its publish capability', () => {
+  const { source, socket, open } = a2wGoalReplay();
+  try {
+    open();
+    socket.server({ op: 'serverInfo', sessionId: 'one', capabilities: ['time'], supportedEncodings: ['cdr'] });
+    expect(source.getStatus()).toBe('connected');
+    expect(source.getConnectionMessage()).toBe('A2W 只读 · foxglove.sdk.v1');
+    expect(source.getGoalPublishAvailability().blockReason).toBe('unsupported_gateway');
+    socket.server({ op: 'serverInfo', sessionId: 'one', ...goalGateway });
+    expect(source.getConnectionMessage()).toBe('A2W 网关（支持目标下发） · foxglove.sdk.v1');
+    expect(source.getGoalPublishAvailability().gatewaySupported).toBe(true);
+  } finally {
+    source.dispose();
+  }
+});
+
+it.each(['go2_sim', 'generic'] as const)('rejects a publishing gateway for the %s profile', (profile) => {
+  const socket = new ReplaySocket();
+  const source = new LiveRobotDataSource({ profile, url: 'ws://localhost/ros', socketFactory: () => socket });
+  try {
+    expect(source.connect(source.listDevices()[0].id)).toBe(true);
+    socket.announce([], goalGateway);
+    expect(source.getStatus()).toBe('disconnected');
+    expect(source.getConnectionMessage()).toContain('只读');
+    expect(source.publishNavGoal(goal)).toMatchObject({ ok: false, blockReason: 'unsupported_gateway' });
+  } finally {
+    source.dispose();
+  }
+});
 
 it('subscribes to actual A2W feedback on demand and clears the last value on silence', () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
@@ -848,3 +1110,4 @@ it('uses elapsed browser time to expire Go2 stream health while the ROS clock is
     now.mockRestore();
   }
 });
+

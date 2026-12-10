@@ -1,0 +1,132 @@
+{
+  "robot_instance_id": "a2w-01",
+  "ros": {
+    "domain_id": 28,
+    "rmw_implementation": "rmw_cyclonedds_cpp",
+    "use_sim_time": false
+  },
+  "storage": {
+    "pcd_dir": "/home/unitree/legbot_3D_Nav_ros2/maps",
+    "pickle_dir": "/home/unitree/legbot_3D_Nav_ros2/data/tomogram",
+    "state_dir": "/home/unitree/.local/state/ros_console_map_saver",
+    "write_meta_json": true,
+    "metadata_required_frame": "map",
+    "existing_pcd_frame_id": "map"
+  },
+  "pcd_export": {
+    "strategy_order": [
+      "pgo_save_maps",
+      "pointcloud_topic"
+    ],
+    "timeout_sec": 120,
+    "pgo_save_maps": {
+      "enabled": true,
+      "service_name": "/pgo/save_maps",
+      "allowed_owners": [
+        "/pgo_node"
+      ],
+      "frame_id": "map"
+    },
+    "trigger_service": {
+      "enabled": false,
+      "service_name": "/map_save",
+      "allowed_owners": [
+        "/fastlio_mapping"
+      ],
+      "expected_source_file": null,
+      "is_dedicated_staging_file": false,
+      "frame_id": "map"
+    },
+    "pointcloud_topic": {
+      "enabled": true,
+      "topic_name": "/fast_lio/cloud_registered",
+      "qos_reliability": "best_effort",
+      "qos_durability": "volatile",
+      "mode": "accumulate",
+      "accumulate_window_sec": 120,
+      "voxel_size_m": 0.05,
+      "max_points": 2000000,
+      "target_frame": null
+    }
+  },
+  "tomogram": {
+    "python_executable": "/home/unitree/tomo_venv/bin/python",
+    "backend": "auto",
+    "numpy_cpu_enabled": false,
+    "build_timeout_sec": 1500,
+    "max_grid_cells": 60000000,
+    "default_scene": "default",
+    "cost": {
+      "clearance_weight": 20,
+      "slope_weight": 15,
+      "step_weight": 20,
+      "standing_slope_factor": 1.2,
+      "distance_influence_factor": 1.5
+    },
+    "scenes": {
+      "default": {
+        "map": {
+          "resolution": 0.1,
+          "ground_h": 0,
+          "slice_dh": 0.3,
+          "keep_all_slices": false,
+          "fill_holes": false,
+          "fill_holes_distance": 1.5
+        },
+        "trav": {
+          "kernel_size": 5,
+          "interval_min": 0,
+          "interval_free": 0.55,
+          "slope_max": 0.4,
+          "step_max": 0.45,
+          "standable_ratio": 0.4,
+          "cost_barrier": 50,
+          "safe_margin": 0.2,
+          "inflation": 0.1
+        }
+      },
+      "A2": {
+        "map": {
+          "resolution": 0.1,
+          "ground_h": -0.6,
+          "slice_dh": 0.2,
+          "keep_all_slices": false,
+          "fill_holes": false,
+          "fill_holes_distance": 1.5
+        },
+        "trav": {
+          "kernel_size": 5,
+          "interval_min": 0.62,
+          "interval_free": 0.7,
+          "slope_max": 0.7,
+          "step_max": 0.28,
+          "standable_ratio": 0.25,
+          "cost_barrier": 50,
+          "safe_margin": 0.2,
+          "inflation": 0.3
+        }
+      },
+      "Stair": {
+        "map": {
+          "resolution": 0.1,
+          "ground_h": -1.95,
+          "slice_dh": 0.1,
+          "keep_all_slices": false,
+          "fill_holes": false,
+          "fill_holes_distance": 1.5
+        },
+        "trav": {
+          "kernel_size": 3,
+          "interval_min": 0,
+          "interval_free": 0.05,
+          "slope_max": 0.7,
+          "step_max": 1.8,
+          "standable_ratio": 0.15,
+          "cost_barrier": 50,
+          "safe_margin": 0.1,
+          "inflation": 0
+        }
+      }
+    }
+  }
+}

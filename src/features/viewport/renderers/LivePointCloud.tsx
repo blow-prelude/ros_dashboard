@@ -106,6 +106,12 @@ function setSampleRange(
   if (min < Infinity) out.set(min, max > min ? max : min + 1);
 }
 
+export interface PickablePointCloudHandle {
+  layerId: string;
+  priority: number;
+  points: THREE.Points;
+}
+
 interface LivePointCloudProps {
   layer: PointCloudLayerConfig;
   fixedFrame: string;
@@ -116,10 +122,13 @@ interface LivePointCloudProps {
   epoch?: RefObject<number>;
   heightRange?: readonly [number, number];
   renderOrder?: number;
+  pickRegistry?: RefObject<Map<string, PickablePointCloudHandle>>;
+  pickPriority?: number;
 }
 
 export function LivePointCloud({
-  layer, fixedFrame, scene, resolve, profile = LIVE_PROFILES.a2w, active = true, epoch, heightRange, renderOrder = 0,
+  layer, fixedFrame, scene, resolve, profile = LIVE_PROFILES.a2w, active = true, epoch, heightRange,
+  renderOrder = 0, pickRegistry, pickPriority = 10,
 }: LivePointCloudProps) {
   const pointsRef = useRef<THREE.Points>(null);
   const renderedCloud = useRef<PointCloudData>();
@@ -142,6 +151,16 @@ export function LivePointCloud({
       material.dispose();
     };
   }, [material]);
+
+  useEffect(() => {
+    const registry = pickRegistry?.current;
+    const points = pointsRef.current;
+    if (!registry || !points) return undefined;
+    registry.set(layer.id, { layerId: layer.id, priority: pickPriority, points });
+    return () => {
+      if (registry.get(layer.id)?.points === points) registry.delete(layer.id);
+    };
+  }, [pickRegistry, layer.id, pickPriority]);
 
   useEffect(() => {
     history.clear();

@@ -7,6 +7,9 @@ import {
 } from '@/config/workbenchConfig';
 import type {
   FixedFrameId,
+  GoalPickSource,
+  GoalPoint3D,
+  GoalPublishReceipt,
   LayerConfig,
   ManualConnectionDraft,
   PlannerParameterResult,
@@ -33,6 +36,17 @@ export type SceneView = 'scene' | 'local_map';
 export type LeftMergedTab = 'layers' | 'teleop';
 export type DrawerPanel = 'none' | 'teleop' | 'layers' | 'tasks';
 export type LayoutTier = 'wide' | 'laptop' | 'narrow';
+
+export interface A2wGoalDraft extends GoalPoint3D {
+  source: GoalPickSource;
+  hitLayerId?: string;
+}
+
+export interface A2wGoalFeedback {
+  tone: 'info' | 'success' | 'warning' | 'danger';
+  text: string;
+  atMs: number;
+}
 
 export interface PlannerInspectorState {
   selected: boolean;
@@ -102,6 +116,12 @@ export interface WorkbenchUiState {
   mappingMode: '2d' | '3d';
   selectedSlamId: string;
   selectedPlannerId: string;
+  a2wGoalDraft: A2wGoalDraft | null;
+  a2wLastSentGoal: GoalPoint3D | null;
+  a2wLastSentAtMs: number | null;
+  /** Session-only quick-send switch; NEVER persisted to localStorage. */
+  a2wGoalQuickSend: boolean;
+  a2wGoalFeedback: A2wGoalFeedback | null;
   plannerInspector: Record<PlannerServerId, PlannerInspectorState>;
   plannerOverlayStatuses: Partial<Record<PlannerOverlayId, PlannerOverlayStatus>>;
 
@@ -154,6 +174,16 @@ export interface WorkbenchUiState {
 
   setInitialPoseDraft: (pose: Pose2D) => void;
   setGoalPoseDraft: (pose: Pose2D) => void;
+  setA2wGoalDraft: (draft: A2wGoalDraft | null) => void;
+  setA2wGoalQuickSend: (enabled: boolean) => void;
+  setA2wGoalFeedback: (feedback: A2wGoalFeedback | null) => void;
+  recordA2wGoalReceipt: (receipt: GoalPublishReceipt) => void;
+  resetA2wGoalInteraction: (options?: {
+    clearDraft?: boolean;
+    disarmQuickSend?: boolean;
+    clearFeedback?: boolean;
+    clearLastSent?: boolean;
+  }) => void;
   setMappingMode: (mode: '2d' | '3d') => void;
   setSelectedSlamId: (id: string) => void;
   setSelectedPlannerId: (id: string) => void;
@@ -222,6 +252,11 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
   mappingMode: '2d',
   selectedSlamId: MAPPING_MODE_CATALOG['2d'].slamAlgorithms[0].id,
   selectedPlannerId: MAPPING_MODE_CATALOG['2d'].navPlanners[0].id,
+  a2wGoalDraft: null,
+  a2wLastSentGoal: null,
+  a2wLastSentAtMs: null,
+  a2wGoalQuickSend: false,
+  a2wGoalFeedback: null,
   plannerInspector: { pct: initialPlannerInspector, scan: initialPlannerInspector },
   plannerOverlayStatuses: {},
 
@@ -288,6 +323,7 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
     sceneView,
     activeTool: state.sceneView !== sceneView ? 'pan' : state.activeTool,
     teleopEnabled: sceneView === 'local_map' ? false : state.teleopEnabled,
+    a2wGoalQuickSend: sceneView === 'local_map' ? false : state.a2wGoalQuickSend,
   })),
 
   showImportedMap: (layer, overlay) => set((state) => ({
@@ -298,6 +334,7 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
     activeTool: 'pan',
     leftTab: 'layers',
     teleopEnabled: false,
+    a2wGoalQuickSend: false,
   })),
 
   setSelectedLocalMapLayer: (selectedLocalMapLayer) => set({ selectedLocalMapLayer }),
@@ -324,6 +361,8 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
       presetId, layersByPreset, fixedFrame, layers, viewMode,
       selectedLayerId: defaultSelectedLayer(layers),
       activeTool: 'pan', followRobot: false, teleopEnabled: false,
+      a2wGoalDraft: null, a2wLastSentGoal: null, a2wLastSentAtMs: null,
+      a2wGoalQuickSend: false, a2wGoalFeedback: null,
       cameraResetSeq: current.cameraResetSeq + 1,
     });
     persistSubset(get());
@@ -437,6 +476,26 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
 
   setInitialPoseDraft: (initialPoseDraft) => set({ initialPoseDraft }),
   setGoalPoseDraft: (goalPoseDraft) => set({ goalPoseDraft }),
+  setA2wGoalDraft: (a2wGoalDraft) => set({ a2wGoalDraft }),
+  setA2wGoalQuickSend: (a2wGoalQuickSend) => set({ a2wGoalQuickSend }),
+  setA2wGoalFeedback: (a2wGoalFeedback) => set({ a2wGoalFeedback }),
+  recordA2wGoalReceipt: (receipt) => set((s) => ({
+    a2wLastSentGoal: receipt.ok && receipt.goal ? receipt.goal : s.a2wLastSentGoal,
+    a2wLastSentAtMs: receipt.ok ? receipt.sentAtMs : s.a2wLastSentAtMs,
+    a2wGoalFeedback: {
+      tone: receipt.ok ? 'success' : 'danger',
+      text: receipt.message,
+      atMs: receipt.sentAtMs,
+    },
+  })),
+  resetA2wGoalInteraction: (options) => set((s) => ({
+    activeTool: s.activeTool === 'pick_goal' ? 'pan' : s.activeTool,
+    a2wGoalDraft: options?.clearDraft ? null : s.a2wGoalDraft,
+    a2wGoalQuickSend: options?.disarmQuickSend ? false : s.a2wGoalQuickSend,
+    a2wGoalFeedback: options?.clearFeedback ? null : s.a2wGoalFeedback,
+    a2wLastSentGoal: options?.clearLastSent ? null : s.a2wLastSentGoal,
+    a2wLastSentAtMs: options?.clearLastSent ? null : s.a2wLastSentAtMs,
+  })),
 
   setMappingMode: (mappingMode) => {
     const spec = MAPPING_MODE_CATALOG[mappingMode];

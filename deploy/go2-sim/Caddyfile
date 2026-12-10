@@ -4,13 +4,14 @@
 	skip_install_trust
 }
 
-# Caddy 2.8+. GO2_SIM_SITE is the host[:port] presented to viewers.
+# Caddy 2.10+. GO2_SIM_SITE is the host[:port] presented to viewers.
 https://{$GO2_SIM_SITE} {
 	tls internal
 
 	route {
 		basic_auth * bcrypt {
 			{$GO2_SIM_VIEWER_USER} {$GO2_SIM_VIEWER_PASSWORD_HASH}
+			{$MAP_SAVE_OPERATOR_USER} {$MAP_SAVE_OPERATOR_PASSWORD_HASH}
 		}
 
 		import routes.caddy https://{$GO2_SIM_SITE}

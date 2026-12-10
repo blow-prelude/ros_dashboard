@@ -1,4 +1,7 @@
-const textDecoder = new TextDecoder('utf-8', { fatal: true });
+﻿const textDecoder = new TextDecoder('utf-8', { fatal: true });
+const textEncoder = new TextEncoder();
+const NS_PER_SECOND = 1_000_000_000n;
+export const MAX_ROS_STAMP_NS = 0x8000_0000n * NS_PER_SECOND - 1n;
 
 /** ROS 2 plain CDR, aligned relative to the end of the four-byte encapsulation. */
 export class CdrReader {
@@ -75,3 +78,30 @@ export class CdrReader {
     return { stamp, frame_id: this.string(maxFrameBytes) };
   }
 }
+
+export function encodePointStamped({ frameId, stampNs, x, y, z }: {
+  frameId: string; stampNs: bigint; x: number; y: number; z: number;
+}): Uint8Array {
+  if (!frameId || /[\p{Cc}\p{Cs}]/u.test(frameId)) {
+    throw new Error('目标点坐标系须为非空且无控制字符的有效 UTF-8 字符串');
+  }
+  const utf8Bytes = textEncoder.encode(frameId);
+  if (utf8Bytes.length > 128) throw new Error('目标点坐标系长度不能超过 128 字节');
+  if (stampNs < 0n || stampNs > MAX_ROS_STAMP_NS) throw new Error('目标点 ROS 时间戳超出有效范围');
+  if (![x, y, z].every(Number.isFinite)) throw new Error('目标点坐标必须为有限数值');
+
+  const end = 16 + utf8Bytes.length + 1;
+  const pad = (8 - ((end - 4) % 8)) % 8;
+  const payload = new Uint8Array(end + pad + 24);
+  const view = new DataView(payload.buffer);
+  payload.set([0, 1, 0, 0]);
+  view.setInt32(4, Number(stampNs / NS_PER_SECOND), true);
+  view.setUint32(8, Number(stampNs % NS_PER_SECOND), true);
+  view.setUint32(12, utf8Bytes.length + 1, true);
+  payload.set(utf8Bytes, 16);
+  view.setFloat64(end + pad, x, true);
+  view.setFloat64(end + pad + 8, y, true);
+  view.setFloat64(end + pad + 16, z, true);
+  return payload;
+}
+

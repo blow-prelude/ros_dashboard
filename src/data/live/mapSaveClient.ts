@@ -216,7 +216,7 @@ async function readJson(response: Response): Promise<unknown> {
 }
 
 export class MapSaveClient {
-  constructor(private readonly prefix: string, private readonly fetcher: typeof fetch = fetch) {}
+  constructor(private readonly prefix: string, private readonly fetcher: typeof fetch = (input, init) => globalThis.fetch(input, init)) {}
 
   async status(signal: AbortSignal): Promise<MapSaveCapabilityStatus> {
     return capability(await this.request('/status', signal));
@@ -248,7 +248,8 @@ export class MapSaveClient {
 
   private async request(path: string, signal: AbortSignal, body?: string): Promise<unknown> {
     signal.throwIfAborted();
-    const response = await this.fetcher(`${this.prefix}${path}`, {
+    const fetcher = this.fetcher;
+    const response = await fetcher(`${this.prefix}${path}`, {
       signal, cache: 'no-store', credentials: 'same-origin', redirect: 'error',
       ...(body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }),
     });

@@ -1,0 +1,41 @@
+# Caddy 2.10+. Import inside the authenticated site route.
+# Arguments: external path prefix, exact site Origin, and loopback upstream.
+handle {args[0]}/* {
+	route {
+		@not_map_operator expression `{http.auth.user.id} != "{$MAP_SAVE_OPERATOR_USER}" || {http.auth.user.id} == ""`
+		respond @not_map_operator 403
+
+		@map_save_read {
+			method GET
+			path_regexp ms_read ^{args[0]}/(status|jobs/[0-9a-f]{32})$
+		}
+		handle @map_save_read {
+			rewrite * /api/map-save/{re.ms_read.1}
+			reverse_proxy {args[2]} {
+				header_up -Authorization
+				header_up -Cookie
+				header_up X-Map-Save-Token {$MAP_SAVE_TOKEN}
+			}
+		}
+
+		@map_save_write {
+			method POST
+			path_regexp ms_write ^{args[0]}/(jobs(/[0-9a-f]{32}/cancel)?)$
+			# Caddy joins repeated header values with commas in these placeholders.
+			expression `{http.request.header.Origin} == "{args[1]}" && {http.request.header.Content-Type}.matches("(?i)^application/json([ \\t]*;[ \\t]*charset=utf-8)?$")`
+		}
+		handle @map_save_write {
+			request_body {
+				max_size 4KiB
+			}
+			rewrite * /api/map-save/{re.ms_write.1}
+			reverse_proxy {args[2]} {
+				header_up -Authorization
+				header_up -Cookie
+				header_up X-Map-Save-Token {$MAP_SAVE_TOKEN}
+			}
+		}
+
+		respond 403
+	}
+}

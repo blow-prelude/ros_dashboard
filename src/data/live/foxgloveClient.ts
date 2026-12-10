@@ -1,4 +1,4 @@
-import { A2W_LIVE_CONFIG } from '@/config/unitreeA2wConfig';
+﻿import { A2W_LIVE_CONFIG } from '@/config/unitreeA2wConfig';
 
 export interface FoxgloveChannel {
   id: number;
@@ -11,20 +11,23 @@ export interface FoxgloveChannel {
 export interface FoxgloveSocket {
   binaryType: BinaryType;
   readonly protocol: string;
+  readonly readyState?: number;
   onopen: ((event: Event) => void) | null;
   onclose: ((event: CloseEvent) => void) | null;
   onerror: ((event: Event) => void) | null;
   onmessage: ((event: MessageEvent) => void) | null;
-  send(message: string): void;
+  send(message: string | BufferSource): void;
   close(): void;
 }
 export type FoxgloveSocketFactory = (url: string, protocols: string[]) => FoxgloveSocket;
 
 interface Events {
   opened(protocol: string, session: string | undefined): void;
+  clientPublishChanged?(protocol: string): void;
   closed(reason: string, retry: boolean): void;
   catalog(channels: readonly FoxgloveChannel[]): void;
   message(channel: FoxgloveChannel, data: Uint8Array, timestamp: bigint): void;
+  serverTime?(timestampNs: bigint): void;
   oversizedFrame?(channel: FoxgloveChannel, maxBytes: number): void;
   report?(reason: string): void;
 }
@@ -32,13 +35,14 @@ interface Events {
 interface FoxgloveOptions {
   gatewayName: string;
   handshakeMs: number;
+  allowClientPublish?: boolean;
   acceptsChannel?: (channel: FoxgloveChannel) => boolean;
 }
 
 const a2wOptions: FoxgloveOptions = { gatewayName: 'A2W', handshakeMs: A2W_LIVE_CONFIG.websocketHandshakeMs };
 
 const PROTOCOLS = ['foxglove.sdk.v1', 'foxglove.websocket.v1'];
-const UNNEEDED_CAPABILITIES = new Set(['clientPublish', 'parameters', 'parametersSubscribe', 'services', 'assets']);
+const UNNEEDED_CAPABILITIES = new Set(['parameters', 'parametersSubscribe', 'services', 'assets']);
 const MAX_FRAME_BYTES = A2W_LIVE_CONFIG.maxCloudBytes + 65_536;
 const MAX_CHANNELS = 512;
 const MAX_SCHEMA_LENGTH = 128 * 1024;
@@ -59,6 +63,8 @@ export class FoxgloveClient {
   private readonly channels = new Map<number, FoxgloveChannel>();
   private readonly subscriptions = new Map<number, number>();
   private readonly subscriptionChannels = new Map<number, FoxgloveChannel>();
+  private readonly clientChannels = new Map<string, number>();
+  private clientPublishReady = false;
   private desired = new Set<string>();
   private nextId = 1;
   private opened = false;
@@ -93,19 +99,55 @@ export class FoxgloveClient {
     this.sync();
   }
 
+  canClientPublish(): boolean {
+    const socket = this.socket;
+    return this.opened && this.clientPublishReady && socket !== undefined &&
+      (socket.readyState === undefined || socket.readyState === 1);
+  }
+
+  publishClientMessage(topic: string, schemaName: string, payload: Uint8Array, encoding = 'cdr'): boolean {
+    const socket = this.socket;
+    if (!socket || !this.canClientPublish() || encoding !== 'cdr' || !ROS_TOPIC_NAME.test(topic) || !schemaName.length) return false;
+    const key = JSON.stringify([topic, schemaName, encoding]);
+    let channelId = this.clientChannels.get(key);
+    try {
+      if (channelId === undefined) {
+        channelId = this.clientChannels.size + 1;
+        socket.send(JSON.stringify({ op: 'advertise', channels: [{ id: channelId, topic, encoding, schemaName }] }));
+        this.clientChannels.set(key, channelId);
+      }
+      const frame = new Uint8Array(5 + payload.byteLength);
+      frame[0] = 1;
+      new DataView(frame.buffer).setUint32(1, channelId, true);
+      frame.set(payload, 5);
+      socket.send(frame);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   dispose() {
     const socket = this.socket;
     this.socket = undefined;
     this.opened = false;
+    this.session = undefined;
+    this.clientPublishReady = false;
     clearTimeout(this.handshakeTimer);
     this.channels.clear();
     this.subscriptions.clear();
     this.subscriptionChannels.clear();
+    const channelIds = [...this.clientChannels.values()];
+    this.clientChannels.clear();
     if (!socket) return;
     socket.onopen = null;
     socket.onclose = null;
     socket.onmessage = null;
     socket.onerror = null;
+    if (channelIds.length > 0 && (socket.readyState === undefined || socket.readyState === 1)) {
+      try { socket.send(JSON.stringify({ op: 'unadvertise', channelIds })); }
+      catch { /* The socket can close before the cleanup frame is queued. */ }
+    }
     socket.close();
   }
 
@@ -127,7 +169,9 @@ export class FoxgloveClient {
           this.stop('Foxglove 握手缺少有效能力清单', false);
           return;
         }
-        if (data.capabilities.some((value) => UNNEEDED_CAPABILITIES.has(value))) {
+        const hasClientPublish = data.capabilities.includes('clientPublish');
+        if ((hasClientPublish && this.options.allowClientPublish !== true) ||
+          data.capabilities.some((value) => UNNEEDED_CAPABILITIES.has(value))) {
           this.stop('Foxglove 网关未配置为只读', false);
           return;
         }
@@ -138,12 +182,18 @@ export class FoxgloveClient {
           this.stop('Foxglove 上游会话已切换，重新连接', true);
           return;
         }
+        const canClientPublish = this.options.allowClientPublish === true && hasClientPublish &&
+          Array.isArray(data.supportedEncodings) && data.supportedEncodings.includes('cdr');
+        const clientPublishChanged = canClientPublish !== this.clientPublishReady;
+        this.clientPublishReady = canClientPublish;
         if (!this.opened) {
           this.session = session;
           this.opened = true;
           this.events.opened(this.socket.protocol, session);
           if (this.channels.size > 0) this.events.catalog([...this.channels.values()]);
           this.sync();
+        } else if (clientPublishChanged) {
+          this.events.clientPublishChanged?.(this.socket.protocol);
         }
         break;
       }
@@ -180,8 +230,13 @@ export class FoxgloveClient {
   }
 
   private receiveBinary(data: ArrayBuffer) {
+    if (!this.opened) return;
     const view = new DataView(data);
-    if (!this.opened || data.byteLength < 13 || view.getUint8(0) !== 1) return;
+    if (data.byteLength === 9 && view.getUint8(0) === 2) {
+      this.events.serverTime?.(view.getBigUint64(1, true));
+      return;
+    }
+    if (data.byteLength < 13 || view.getUint8(0) !== 1) return;
     const channel = this.subscriptionChannels.get(view.getUint32(1, true));
     if (!channel) return;
     if (data.byteLength > MAX_FRAME_BYTES) {
@@ -225,3 +280,4 @@ export class FoxgloveClient {
     }
   }
 }
+

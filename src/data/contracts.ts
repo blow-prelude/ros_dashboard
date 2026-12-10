@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Core frontend data contracts.
  * Phase 1 uses MockRobotDataSource; Phase 2 plugs in LiveRobotDataSource against the exact same interfaces.
  */
@@ -91,6 +91,43 @@ export type VelocityState =
 export interface RobotTelemetrySnapshot {
   velocity: VelocityState;
   mapPose: MapPoseState;
+}
+
+export type GoalPickSource = 'pointcloud' | 'plane' | 'manual';
+
+export interface GoalPoint3D {
+  x: number;
+  y: number;
+  z: number;
+  frameId: string;
+}
+
+export type GoalPublishBlockReason =
+  | 'disconnected'
+  | 'unsupported_gateway'
+  | 'waiting_alignment'
+  | 'missing_map_frame'
+  | 'waiting_clock'
+  | 'cooldown';
+
+export interface GoalPublishAvailability {
+  ready: boolean;
+  gatewaySupported: boolean;
+  reason?: string;
+  blockReason?: GoalPublishBlockReason;
+  frameId: string;
+  topic: string;
+  cooldownRemainingMs?: number;
+}
+
+export interface GoalPublishReceipt {
+  ok: boolean;
+  goal?: GoalPoint3D;
+  topic: string;
+  sentAtMs: number;
+  rosStampNs?: bigint;
+  message: string;
+  blockReason?: GoalPublishBlockReason | 'invalid_coordinates' | 'send_failed';
 }
 
 export interface Transform3D {
@@ -455,6 +492,8 @@ export interface RobotDataSource {
   startMapSave?(request: MapSaveRequest, signal?: AbortSignal): Promise<MapSaveJob>;
   getMapSaveJob?(jobId: string, signal?: AbortSignal): Promise<MapSaveJob>;
   cancelMapSaveJob?(jobId: string, signal?: AbortSignal): Promise<MapSaveJob>;
+  getGoalPublishAvailability?(): GoalPublishAvailability;
+  publishNavGoal?(goal: GoalPoint3D): GoalPublishReceipt;
   getTelemetrySnapshot(): RobotTelemetrySnapshot;
   subscribeTelemetry(cb: (snapshot: RobotTelemetrySnapshot) => void): () => void;
 
@@ -470,3 +509,4 @@ export interface RobotDataSource {
   };
   dispose(): void;
 }
+

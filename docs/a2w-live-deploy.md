@@ -59,7 +59,7 @@ export A2W_ROBOT_SSH=unitree@192.168.123.164
 export A2W_ROBOT_WS=/home/unitree/legbot_3D_Nav_ros2
 
 ssh "$A2W_ROBOT_SSH" "mkdir -p -- '$A2W_ROBOT_WS/deploy/a2w'"
-scp deploy/a2w/foxglove-readonly.yaml deploy/a2w/a2w_map_contract.py deploy/a2w/planner_params.py \
+scp deploy/a2w/foxglove-readonly.yaml deploy/a2w/foxglove-nav.yaml deploy/a2w/a2w_map_contract.py deploy/a2w/planner_params.py \
   "$A2W_ROBOT_SSH:$A2W_ROBOT_WS/deploy/a2w/"
 ```
 
@@ -107,7 +107,7 @@ python3 -B deploy/a2w/planner_params.py
 ### 控制台终端建立 SSH 隧道
 
 ```bash
-ssh -N -T -o ExitOnForwardFailure=yes \
+/mnt/c/Windows/System32/OpenSSH/ssh.exe -N -T -o ExitOnForwardFailure=yes \
   -L 127.0.0.1:8765:127.0.0.1:8765 \
   -L 127.0.0.1:8768:127.0.0.1:8768 "$A2W_ROBOT_SSH"
 ```
@@ -306,3 +306,20 @@ A2W_MAP_SOURCE=ssh python3 -B deploy/a2w/console_maps.py serve
 - 真机 Foxglove Bridge 版本、DDS 晚加入重放以及机载负载与实际帧率仍需现场测量。
 
 - 以真实地图副本和导航替身经本地 OpenSSH 验证两种地图模式。在本地模式，校验和启动各发送 372 字节契约。狗端层析图同名同大小但内容改动后，门禁拒绝启动。SSH 模式成功通过端口转发获取同一地图清单和二进制响应。
+
+### 启用网页点击发送导航目标点（`/clicked_point`）
+
+> **安全前提**：必须先在机器狗将 `ros-humble-foxglove-bridge` 升级到 **`3.7.0` 及以上**（`3.6.3` 解析但未在客户端发布路径强制执行 `client_topic_whitelist`，请勿在 `3.6.3` 上使用 `foxglove-nav.yaml`）。
+
+升级后，启动 Foxglove Bridge 时改用 `deploy/a2w/foxglove-nav.yaml`（仅开放 `clientPublish` 与 `client_topic_whitelist: ["^/clicked_point$"]`）：
+
+```bash
+ros2 run foxglove_bridge foxglove_bridge --ros-args \
+  --params-file deploy/a2w/foxglove-nav.yaml
+```
+
+- **权限提示**：当 `8765` 使用 `foxglove-nav.yaml` 时，`/api/a2w/ws` 的登录账号即具备下发导航目标的能力；建议仅向可信导航操作员（如 `MAP_SAVE_OPERATOR_USER`）分发该站点凭据，或为只读查看与导航操作拆分独立端口/站点。
+- **网页端交互**：
+  - 默认采用**两步确认**：点击顶部工具栏「导航目标点」或右侧任务栏「在地图上点击选点」，在 3D/2D 场景左键单击点云/层析面拾取带 `Z` 高度的 `map` 坐标（拖拽仍可自由旋转/平移视角），核对或微调 `X / Y / Z` 后点击「发送目标点」发布 `geometry_msgs/msg/PointStamped` 到 `/clicked_point`。
+  - 可在右侧栏开启**「点击即发送（单次直发）」**（仅本次会话生效，刷新或断连自动关闭）：左键单击点云表面即直接发送并自动退出选点模式；若未命中点云而回退参考平面，仍转为草稿等待手动确认。
+  - **门控与兼容**：重定位模式下必须 `/localizer/alignment` 有效且机器人 ROS 时钟同步正常才允许发送；连接旧只读网关（`foxglove-readonly.yaml`）时网页自动降级为只读浏览并提示原因。

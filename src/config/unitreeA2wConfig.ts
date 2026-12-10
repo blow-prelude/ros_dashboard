@@ -1,4 +1,6 @@
-import type { FixedFrameId, LayerConfig, PointCloudLayerConfig } from '@/data/contracts';
+﻿import type { FixedFrameId, LayerConfig, PointCloudLayerConfig } from '@/data/contracts';
+
+const CLICKED_POINT = '/clicked_point';
 
 export const A2W_LIVE_CONFIG = {
   robotDomainId: 28,
@@ -16,6 +18,13 @@ export const A2W_LIVE_CONFIG = {
   inspectorIntervalMs: 200,
   robotTfTimeoutMs: 1000,
   mapAlignmentTfTimeoutMs: 1200,
+  goalTopic: CLICKED_POINT,
+  goalSchemaName: 'geometry_msgs/msg/PointStamped',
+  goalFrameId: 'map',
+  goalCooldownMs: 500,
+  goalMaxHorizontalM: 500,
+  goalMaxVerticalM: 100,
+  clockAnchorMaxAgeMs: 2500,
   clockRewindNs: 2_000_000_000n,
   tfInterpolationSpanNs: 300_000_000n,
   maxCloudPoints: 300_000,
@@ -50,6 +59,7 @@ export const A2W_TOPICS = {
   pctRaw: '/pct_path_raw',
   scan: '/local_planner/optimal_path',
   velocity: '/a2/telemetry/velocity',
+  clickedPoint: CLICKED_POINT,
 } as const;
 
 export const A2W_TOPIC_CHOICES: Readonly<Record<string, readonly string[]>> = {
@@ -113,3 +123,4 @@ export const A2W_PRESETS = {
     ],
   },
 } as const;
+

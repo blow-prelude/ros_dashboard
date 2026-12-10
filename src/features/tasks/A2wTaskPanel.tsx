@@ -1,12 +1,12 @@
-import { useCallback, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import * as Switch from '@radix-ui/react-switch';
-import { PanelRightClose, RefreshCw, Route } from 'lucide-react';
+import { MapPin, PanelRightClose, RefreshCw, Route, Send, Trash2 } from 'lucide-react';
 import { useUiStore } from '@/app/uiStore';
 import {
   A2W_PLANNER_SERVERS, type PlannerOverlayStatus, type PlannerServerId,
 } from '@/config/a2wPlannerConfig';
 import { A2W_LIVE_CONFIG, A2W_TOPICS } from '@/config/unitreeA2wConfig';
-import type { RosParamScalar } from '@/data/contracts';
+import type { GoalPickSource, GoalPublishAvailability, RosParamScalar } from '@/data/contracts';
 import { useDataSource } from '@/data/useDataSource';
 
 export interface PlannerInspectorActions {
@@ -22,9 +22,291 @@ const OVERLAY_STATUS: Record<PlannerOverlayStatus, string> = {
   disabled: '模型停用',
 };
 const NODE_STATUS = { not_ready: '节点未就绪', timeout: '读取超时', error: '查询失败' } as const;
+const SOURCE_LABELS: Record<GoalPickSource, string> = {
+  pointcloud: '点云表面',
+  plane: '参考平面',
+  manual: '手动输入',
+};
+
+const DEFAULT_AVAILABILITY: GoalPublishAvailability = {
+  ready: false,
+  gatewaySupported: false,
+  blockReason: 'unsupported_gateway',
+  reason: '当前连接不支持 A2W 目标点下发',
+  frameId: A2W_LIVE_CONFIG.goalFrameId,
+  topic: A2W_LIVE_CONFIG.goalTopic,
+};
 
 function formatParameter(value: RosParamScalar) {
   return typeof value === 'boolean' ? (value ? '是' : '否') : String(value);
+}
+
+function formatClock(ms: number): string {
+  const date = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function availabilityBadge(availability: GoalPublishAvailability): {
+  label: string;
+  tone?: 'accent' | 'warning' | 'danger';
+} {
+  if (availability.ready) return { label: '可下发', tone: 'accent' };
+  switch (availability.blockReason) {
+    case 'waiting_alignment':
+      return { label: '等待对齐', tone: 'warning' };
+    case 'waiting_clock':
+      return { label: '时钟同步中', tone: 'warning' };
+    case 'cooldown':
+      return { label: '冷却中', tone: 'warning' };
+    case 'missing_map_frame':
+      return { label: '缺 map TF', tone: 'warning' };
+    case 'unsupported_gateway':
+      return { label: '仅只读', tone: 'danger' };
+    default:
+      return { label: '未连接' };
+  }
+}
+
+function A2wGoalCard({ connected }: { connected: boolean }) {
+  const source = useDataSource();
+  const activeTool = useUiStore((s) => s.activeTool);
+  const setActiveTool = useUiStore((s) => s.setActiveTool);
+  const draft = useUiStore((s) => s.a2wGoalDraft);
+  const lastSent = useUiStore((s) => s.a2wLastSentGoal);
+  const lastSentAtMs = useUiStore((s) => s.a2wLastSentAtMs);
+  const quickSend = useUiStore((s) => s.a2wGoalQuickSend);
+  const feedback = useUiStore((s) => s.a2wGoalFeedback);
+  const setDraft = useUiStore((s) => s.setA2wGoalDraft);
+  const setQuickSend = useUiStore((s) => s.setA2wGoalQuickSend);
+  const setFeedback = useUiStore((s) => s.setA2wGoalFeedback);
+  const recordReceipt = useUiStore((s) => s.recordA2wGoalReceipt);
+
+  const [cooldownTick, setCooldownTick] = useState(0);
+
+  const availabilityKey = useSyncExternalStore(
+    useCallback((notify) => {
+      const unsubStatus = source.subscribeStatus(notify);
+      const unsubTopics = source.subscribeTopics?.(notify);
+      const unsubTelemetry = source.subscribeTelemetry(notify);
+      const timer = setInterval(notify, A2W_LIVE_CONFIG.healthIntervalMs);
+      return () => {
+        clearInterval(timer);
+        unsubStatus();
+        unsubTopics?.();
+        unsubTelemetry();
+      };
+    }, [source]),
+    useCallback(() => {
+      const next = source.getGoalPublishAvailability?.() ?? DEFAULT_AVAILABILITY;
+      return JSON.stringify(next);
+    }, [source]),
+  );
+
+  const availability = useMemo<GoalPublishAvailability>(() => {
+    void cooldownTick;
+    return source.getGoalPublishAvailability?.() ?? JSON.parse(availabilityKey) as GoalPublishAvailability;
+  }, [source, availabilityKey, cooldownTick]);
+
+  useEffect(() => {
+    if (availability.blockReason !== 'cooldown') return undefined;
+    const waitMs = Math.max(50, (availability.cooldownRemainingMs ?? A2W_LIVE_CONFIG.goalCooldownMs) + 20);
+    const timer = setTimeout(() => setCooldownTick((n) => n + 1), waitMs);
+    return () => clearTimeout(timer);
+  }, [availability.blockReason, availability.cooldownRemainingMs]);
+
+  useEffect(() => {
+    if (!availability.gatewaySupported && quickSend) {
+      setQuickSend(false);
+    }
+  }, [availability.gatewaySupported, quickSend, setQuickSend]);
+
+  const badge = availabilityBadge(availability);
+
+  const updateAxis = (axis: 'x' | 'y' | 'z', raw: string) => {
+    const value = Number(raw);
+    if (!Number.isFinite(value)) return;
+    const mapPose = source.getTelemetrySnapshot().mapPose;
+    const base = draft ?? {
+      x: mapPose.status === 'ok' ? Number(mapPose.pose.x.toFixed(2)) : 0,
+      y: mapPose.status === 'ok' ? Number(mapPose.pose.y.toFixed(2)) : 0,
+      z: mapPose.status === 'ok' ? Number(mapPose.pose.z.toFixed(2)) : 0,
+      frameId: availability.frameId,
+      source: 'manual' as const,
+    };
+    setDraft({
+      ...base,
+      [axis]: value,
+      frameId: availability.frameId,
+      source: 'manual',
+      hitLayerId: undefined,
+    });
+  };
+
+  const handleSend = () => {
+    if (!draft || !source.publishNavGoal) return;
+    const receipt = source.publishNavGoal({
+      x: draft.x,
+      y: draft.y,
+      z: draft.z,
+      frameId: draft.frameId,
+    });
+    recordReceipt(receipt);
+    if (receipt.ok && activeTool === 'pick_goal') {
+      setActiveTool('pan');
+    }
+    setCooldownTick((n) => n + 1);
+  };
+
+  const handleClear = () => {
+    setDraft(null);
+    setFeedback(null);
+    if (activeTool === 'pick_goal') setActiveTool('pan');
+  };
+
+  return (
+    <section className="wb-card wb-goal-card" aria-label="A2W 导航目标下发">
+      <div className="wb-kv-row">
+        <span className="wb-panel-title">
+          <MapPin size={15} color="var(--color-ros-global-path)" />
+          导航目标下发
+        </span>
+        <span className="wb-badge" data-tone={badge.tone}>
+          {badge.label}
+        </span>
+      </div>
+
+      <div className="wb-goal-mode-row" data-armed={quickSend}>
+        <label htmlFor="a2w-goal-quick-send">点击即发送（单次直发）</label>
+        <Switch.Root
+          id="a2w-goal-quick-send"
+          className="wb-switch"
+          aria-label="点击即发送"
+          checked={quickSend}
+          disabled={!connected || !availability.gatewaySupported}
+          onCheckedChange={(checked) => setQuickSend(checked)}
+        >
+          <Switch.Thumb className="wb-switch-thumb" />
+        </Switch.Root>
+      </div>
+      <div className="wb-hint">
+        {quickSend
+          ? '单次武装：下次左键点击点云表面将直接发布 /clicked_point 并自动退出选点（未命中点云时仍转草稿确认）。'
+          : '两步确认：先在地图选点预览或微调 3D 坐标，再点击下方按钮发送。'}
+      </div>
+
+      <button
+        type="button"
+        className="wb-btn"
+        data-active={activeTool === 'pick_goal'}
+        disabled={!connected}
+        title={connected ? '在 3D/2D 视图左键单击点云拾取目标' : '请先连接 A2W 网关'}
+        onClick={() => setActiveTool(activeTool === 'pick_goal' ? 'pan' : 'pick_goal')}
+      >
+        <MapPin size={14} />
+        {activeTool === 'pick_goal' ? '正在地图选点 · 按 Esc 取消' : '在地图上点击选点'}
+      </button>
+
+      <div className="wb-pose-grid">
+        <div>
+          <label className="wb-field-label wb-mono" htmlFor="a2w-goal-x">
+            X / m
+          </label>
+          <input
+            id="a2w-goal-x"
+            type="number"
+            step="0.05"
+            className="wb-input wb-input-mono"
+            placeholder="0.00"
+            value={draft ? draft.x : ''}
+            disabled={!connected}
+            onChange={(e) => updateAxis('x', e.target.value)}
+          />
+        </div>
+        <div>
+          <label className="wb-field-label wb-mono" htmlFor="a2w-goal-y">
+            Y / m
+          </label>
+          <input
+            id="a2w-goal-y"
+            type="number"
+            step="0.05"
+            className="wb-input wb-input-mono"
+            placeholder="0.00"
+            value={draft ? draft.y : ''}
+            disabled={!connected}
+            onChange={(e) => updateAxis('y', e.target.value)}
+          />
+        </div>
+        <div>
+          <label className="wb-field-label wb-mono" htmlFor="a2w-goal-z">
+            Z / m
+          </label>
+          <input
+            id="a2w-goal-z"
+            type="number"
+            step="0.05"
+            className="wb-input wb-input-mono"
+            placeholder="0.00"
+            value={draft ? draft.z : ''}
+            disabled={!connected}
+            onChange={(e) => updateAxis('z', e.target.value)}
+          />
+        </div>
+      </div>
+
+      {draft && (
+        <div className="wb-kv-row wb-hint">
+          <span className="wb-mono">frame: {draft.frameId}</span>
+          <span>
+            来源：{SOURCE_LABELS[draft.source]}
+            {draft.hitLayerId ? ` · ${draft.hitLayerId}` : ''}
+          </span>
+        </div>
+      )}
+
+      <div className="wb-goal-actions">
+        <button
+          type="button"
+          className="wb-btn wb-btn-primary"
+          disabled={!draft || !availability.ready}
+          title={!draft ? '请先在地图选点或输入目标坐标' : availability.reason}
+          onClick={handleSend}
+        >
+          <Send size={13} />
+          发送目标点
+        </button>
+        <button
+          type="button"
+          className="wb-btn"
+          aria-label="清除目标草稿"
+          title="清除目标草稿"
+          disabled={!draft && !feedback}
+          onClick={handleClear}
+        >
+          <Trash2 size={13} />
+        </button>
+      </div>
+
+      {!availability.ready && availability.reason && (
+        <div className="wb-hint" role="note">
+          {availability.reason}
+        </div>
+      )}
+
+      {feedback && (
+        <div className="wb-goal-feedback" data-tone={feedback.tone} role="status">
+          {feedback.text}
+        </div>
+      )}
+
+      {lastSent && lastSentAtMs !== null && (
+        <div className="wb-hint wb-mono">
+          最近下发 {formatClock(lastSentAtMs)} · X {lastSent.x.toFixed(2)} Y {lastSent.y.toFixed(2)} Z {lastSent.z.toFixed(2)}
+        </div>
+      )}
+    </section>
+  );
 }
 
 function PlannerCard({ id, connected, onPlannerSelection, onPlannerRefresh }:
@@ -148,6 +430,7 @@ export function A2wTaskPanel(actions: PlannerInspectorActions) {
         </button>
       </div>
       <div className="wb-panel-body">
+        <A2wGoalCard connected={status === 'connected'} />
         <PlannerCard id="pct" connected={status === 'connected'} {...actions} />
         <PlannerCard id="scan" connected={status === 'connected'} {...actions} />
         <NavigationStatus />

@@ -4,13 +4,14 @@
 	skip_install_trust
 }
 
-# Caddy 2.8+. Set A2W_SITE to the host[:port] presented to viewers.
+# Caddy 2.10+. Set A2W_SITE to the host[:port] presented to viewers.
 https://{$A2W_SITE} {
 	tls internal
 
 	route {
 		basic_auth * bcrypt {
 			{$A2W_VIEWER_USER} {$A2W_VIEWER_PASSWORD_HASH}
+			{$MAP_SAVE_OPERATOR_USER} {$MAP_SAVE_OPERATOR_PASSWORD_HASH}
 		}
 
 		@live {
@@ -43,6 +44,7 @@ https://{$A2W_SITE} {
 			header_up -Authorization
 			header_up -Cookie
 		}
+		import ../map-saver/routes.caddy /api/a2w/map-save https://{$A2W_SITE} 127.0.0.1:8769
 		respond /api/a2w/* 404
 
 		root * {$A2W_WEB_ROOT}

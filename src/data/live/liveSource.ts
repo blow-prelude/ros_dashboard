@@ -1,12 +1,14 @@
-import { A2W_SCENE } from '@/config/a2wViewportConfig';
+﻿import { A2W_SCENE } from '@/config/a2wViewportConfig';
 import { GO2_SIM_DEVICE_ID, GO2_SIM_LIVE_CONFIG, GO2_SIM_SCENE, GO2_SIM_TOPICS, GO2_SIM_TOPIC_TYPES } from '@/config/go2SimConfig';
 import { MAP_SAVE_CONFIG, MAP_SAVE_PREFIXES, MAP_SAVE_UNAVAILABLE } from '@/config/mapSaveConfig';
 import { A2W_LIVE_CONFIG, A2W_TOPICS } from '@/config/unitreeA2wConfig';
 import { NETWORK_VALIDATION } from '@/config/workbenchConfig';
 import type {
-  ConnectionStatus, DeviceProfile, HardwareMetrics, LiveProfileId, MapPoseState, MapSaveRequest, OccupancyGridData, PathData, PointCloudData,
-  Pose2D, Pose3D, RobotDataSource, RobotTelemetrySnapshot, SceneMarker, SceneSnapshot, TopicMeta, Twist2D,
+  ConnectionStatus, DeviceProfile, GoalPoint3D, GoalPublishAvailability, GoalPublishBlockReason, GoalPublishReceipt,
+  HardwareMetrics, LiveProfileId, MapPoseState, MapSaveRequest, OccupancyGridData, PathData, PointCloudData, Pose2D, Pose3D,
+  RobotDataSource, RobotTelemetrySnapshot, SceneMarker, SceneSnapshot, TopicMeta, Twist2D,
 } from '@/data/contracts';
+import { encodePointStamped, MAX_ROS_STAMP_NS } from './cdr';
 import { FoxgloveClient, type FoxgloveChannel, type FoxgloveSocketFactory } from './foxgloveClient';
 import { loadMapAssets } from './mapAssetClient';
 import { MapSaveClient } from './mapSaveClient';
@@ -45,6 +47,9 @@ const A2W_TOPIC_TYPES: Readonly<Record<string, string>> = {
   [A2W_TOPICS.velocity]: VELOCITY_TYPE,
 };
 const A2W_STATIC_TOPICS = new Set<string>([STATIC_TF, A2W_TOPICS.tomogramRos, A2W_TOPICS.pcdRos]);
+const A2W_CLOCK_TOPICS = new Set<string>([
+  TF, SENSOR_ODOM, BASE_ODOM, A2W_TOPICS.lioCloud, A2W_TOPICS.lioBodyCloud, A2W_TOPICS.velocity,
+]);
 const GO2_SIM_STATIC_TOPICS = new Set<string>([GO2_SIM_TOPICS.tfStatic]);
 const MAX_ACTIVE_MARKERS = 512;
 const MAX_ACTIVE_MARKER_POINTS = 100_000;
@@ -52,6 +57,8 @@ const ASSETS = [A2W_TOPICS.pcd, A2W_TOPICS.tomogram];
 const PATHS = new Set<string>([A2W_TOPICS.pct, A2W_TOPICS.pctRaw, A2W_TOPICS.scan]);
 
 const READ_ONLY = 'A2W 真机只读接入';
+const WAITING_ROBOT_CLOCK = '等待机器人 ROS 时钟同步';
+const CLOCK_SOURCE_PRIORITY = { alignment: 3, server_time: 2, message: 1 } as const;
 const UNAVAILABLE: HardwareMetrics = {
   cpuPercent: 0, memoryUsedGb: 0, memoryTotalGb: 0, cpuTempC: null,
   updatedAt: 0, freshness: 'unavailable', sourceLabel: '硬件监控未接入',
@@ -88,6 +95,12 @@ interface StoredMarker {
 interface MarkerTopic {
   entries: Map<string, StoredMarker>;
   snapshot: readonly SceneMarker[];
+}
+
+interface RobotClockAnchor {
+  robotNs: bigint;
+  localMs: number;
+  source: keyof typeof CLOCK_SOURCE_PRIORITY;
 }
 
 function websocketUrl(path: string): string {
@@ -163,6 +176,11 @@ export class LiveRobotDataSource implements RobotDataSource {
   private bodyStamp: bigint | undefined;
   private alignment: ReturnType<typeof decodeAlignment> | undefined;
   private alignmentExpiry = 0;
+  private clockAnchor: RobotClockAnchor | undefined;
+  private alignmentValidSinceRobotNs: bigint | undefined;
+  private lastGoalSentAtMs: number | undefined;
+  private goalCooldownTimer: ReturnType<typeof setTimeout> | undefined;
+  private lastGoalBlockReason: GoalPublishBlockReason | undefined;
   private sceneEpoch = 0;
   private simClockStamp: bigint | undefined;
 
@@ -211,6 +229,81 @@ export class LiveRobotDataSource implements RobotDataSource {
   getHardwareSnapshot() { return UNAVAILABLE; }
   getTopics() { return this.topics; }
   getLiveSceneEpoch() { return this.sceneEpoch; }
+
+  getGoalPublishAvailability(): GoalPublishAvailability {
+    const { goalFrameId: frameId, goalTopic: topic, goalCooldownMs } = A2W_LIVE_CONFIG;
+    const unavailable = { ready: false, gatewaySupported: false, frameId, topic };
+    if (!this.a2w) {
+      return { ...unavailable, blockReason: 'unsupported_gateway', reason: '当前连接不支持 A2W 目标点下发' };
+    }
+    if (this.status !== 'connected') {
+      return { ...unavailable, blockReason: 'disconnected', reason: '请先连接 A2W 网关' };
+    }
+    if (!this.client?.canClientPublish()) {
+      return { ...unavailable, blockReason: 'unsupported_gateway',
+        reason: '当前 A2W 网关未启用目标点发布（需 Foxglove Bridge ≥ 3.7.0 与 foxglove-nav.yaml）' };
+    }
+
+    const blocked = { ...unavailable, gatewaySupported: true };
+    const now = performance.now();
+    const localizerMode = this.isLocalizerMode();
+    if (localizerMode && !this.isAligned(now)) {
+      return { ...blocked, blockReason: 'waiting_alignment', reason: '等待重定位对齐有效' };
+    }
+    if (!localizerMode && !this.frames.getKnownFrames().has(frameId)) {
+      return { ...blocked, blockReason: 'missing_map_frame', reason: '未检测到 map 坐标系，请确认导航栈已启动' };
+    }
+    if (this.estimateRobotStampNs(now) === undefined) {
+      return { ...blocked, blockReason: 'waiting_clock', reason: WAITING_ROBOT_CLOCK };
+    }
+    if (this.lastGoalSentAtMs !== undefined) {
+      const cooldownRemainingMs = goalCooldownMs - (now - this.lastGoalSentAtMs);
+      if (cooldownRemainingMs > 0) {
+        return { ...blocked, blockReason: 'cooldown', cooldownRemainingMs, reason: '发送过于频繁，请稍候' };
+      }
+    }
+    return { ready: true, gatewaySupported: true, frameId, topic };
+  }
+
+  publishNavGoal(goal: GoalPoint3D): GoalPublishReceipt {
+    const { goalTopic: topic, goalFrameId, goalMaxHorizontalM, goalMaxVerticalM, goalSchemaName, goalCooldownMs } = A2W_LIVE_CONFIG;
+    const { frameId, x, y, z } = goal;
+    const receipt = { topic, sentAtMs: Date.now() };
+    if (frameId !== goalFrameId || ![x, y, z].every(Number.isFinite) ||
+      Math.abs(x) > goalMaxHorizontalM || Math.abs(y) > goalMaxHorizontalM || Math.abs(z) > goalMaxVerticalM) {
+      return { ...receipt, ok: false, blockReason: 'invalid_coordinates', message: '目标点坐标系或坐标范围无效' };
+    }
+    const availability = this.getGoalPublishAvailability();
+    if (!availability.ready) {
+      return { ...receipt, ok: false, blockReason: availability.blockReason, message: availability.reason ?? '目标点暂不可发送' };
+    }
+    const now = performance.now();
+    const rosStampNs = this.estimateRobotStampNs(now);
+    if (rosStampNs === undefined) {
+      return { ...receipt, ok: false, blockReason: 'waiting_clock', message: WAITING_ROBOT_CLOCK };
+    }
+    let payload: Uint8Array;
+    try {
+      payload = encodePointStamped({ frameId, stampNs: rosStampNs, x, y, z });
+    } catch (error) {
+      return { ...receipt, ok: false, blockReason: 'send_failed',
+        message: error instanceof Error ? error.message : '目标点编码失败' };
+    }
+    if (!this.client?.publishClientMessage(topic, goalSchemaName, payload, 'cdr')) {
+      return { ...receipt, ok: false, blockReason: 'send_failed', message: '目标点发送失败，请检查 A2W 网关连接' };
+    }
+
+    this.lastGoalSentAtMs = now;
+    clearTimeout(this.goalCooldownTimer);
+    this.goalCooldownTimer = setTimeout(() => {
+      this.goalCooldownTimer = undefined;
+      this.refreshTopics();
+      this.publishTelemetry();
+    }, goalCooldownMs);
+    this.refreshTopics();
+    this.publishTelemetry();
+    return { ok: true, goal, topic, sentAtMs: Date.now(), rosStampNs, message: '已下发 /clicked_point，等待导航栈规划' };
+  }
 
   async queryParameters(serverId: 'pct' | 'scan', signal?: AbortSignal) {
     if (!this.a2w || this.status !== 'connected') throw new Error('请先连接 A2W 网关');
@@ -490,16 +583,24 @@ export class LiveRobotDataSource implements RobotDataSource {
     const generation = ++this.generation;
     this.setStatus('disconnected', `正在连接 ${this.gatewayName} 只读网关…`);
     try {
+      const updateConnectionLabel = (protocol: string) => {
+        this.setStatus('connected', this.a2w && this.client?.canClientPublish() ?
+          `${this.gatewayName} 网关（支持目标下发） · ${protocol}` : `${this.gatewayName} 只读 · ${protocol}`);
+        if (this.a2w) this.refreshTopics();
+      };
       const events = {
         opened: (protocol: string) => {
           if (generation !== this.generation) return;
           this.retry = 0;
-          this.setStatus('connected', `${this.gatewayName} 只读 · ${protocol}`);
           this.healthTimer = setInterval(() => {
             if (!this.isAligned(performance.now())) this.clearNavigation();
             this.refreshTopics();
           }, this.config.healthIntervalMs);
+          updateConnectionLabel(protocol);
           this.ensureMaps();
+        },
+        clientPublishChanged: (protocol: string) => {
+          if (generation === this.generation) updateConnectionLabel(protocol);
         },
         closed: (reason: string, retry: boolean) => {
           if (generation === this.generation) this.onSocketClosed(reason, retry);
@@ -507,8 +608,13 @@ export class LiveRobotDataSource implements RobotDataSource {
         catalog: (channels: readonly FoxgloveChannel[]) => {
           if (generation === this.generation) this.updateCatalog(channels);
         },
-        message: (ch: FoxgloveChannel, payload: Uint8Array) => {
-          if (generation === this.generation) this.onMessage(ch, payload);
+        message: (ch: FoxgloveChannel, payload: Uint8Array, timestamp: bigint) => {
+          if (generation === this.generation) this.onMessage(ch, payload, timestamp);
+        },
+        serverTime: (timestampNs: bigint) => {
+          if (generation !== this.generation || !this.a2w || timestampNs <= 0n) return;
+          this.updateRobotClock(timestampNs, performance.now(), 'server_time');
+          if (this.lastGoalBlockReason === 'waiting_clock') this.refreshTopics();
         },
         oversizedFrame: (channel: FoxgloveChannel, maxBytes: number) => {
           if (generation === this.generation) {
@@ -520,6 +626,7 @@ export class LiveRobotDataSource implements RobotDataSource {
         this.endpoint?.href ?? this.options.url ?? websocketUrl(this.config.websocketPath), events, this.options.socketFactory, {
           gatewayName: this.gatewayName,
           handshakeMs: this.config.websocketHandshakeMs,
+          allowClientPublish: this.a2w,
           acceptsChannel: ({ topic, id }) => this.catalog.get(topic)?.id === id,
         },
       );
@@ -646,14 +753,15 @@ export class LiveRobotDataSource implements RobotDataSource {
       stamp - this.simClockStamp > GO2_SIM_LIVE_CONFIG.maxClockLeadNs;
   }
 
-  private onMessage(channel: FoxgloveChannel, payload: Uint8Array) {
+  private onMessage(channel: FoxgloveChannel, payload: Uint8Array, timestamp: bigint) {
     const now = performance.now();
     const topic = channel.topic;
+    const schemaName = this.isSceneCompatible(channel) ? channel.schemaName : undefined;
     let summary: unknown;
     let frameId: string | undefined;
     let note: string | undefined;
     try {
-      switch (this.isSceneCompatible(channel) ? channel.schemaName : undefined) {
+      switch (schemaName) {
         case CLOCK_TYPE: {
           const clockMessage = decodeClock(payload);
           const stamp = stampNs(clockMessage.clock);
@@ -686,6 +794,7 @@ export class LiveRobotDataSource implements RobotDataSource {
           if (!this.a2w || topic !== ALIGNMENT) break;
           const current = this.alignment;
           if (current && current.session === value.session && current.sequence >= value.sequence) return;
+          const wasAligned = this.isAligned(now);
           if (current && current.session !== value.session) {
             this.resetScene();
             this.syncTopics(new Set([STATIC_TF]));
@@ -694,6 +803,13 @@ export class LiveRobotDataSource implements RobotDataSource {
           if (current && (current.generation !== value.generation || value.state !== 4)) this.clearNavigation();
           this.alignment = value;
           this.alignmentExpiry = now + Math.min(value.heartbeatMs, value.validityMs);
+          if (value.state === 4) {
+            const robotNs = stampNs(value.publishedAt);
+            if (!wasAligned || !current || current.session !== value.session || current.generation !== value.generation) {
+              this.alignmentValidSinceRobotNs = robotNs;
+            }
+            this.updateRobotClock(robotNs, now, 'alignment');
+          }
           break;
         }
         case CLOUD_TYPE: {
@@ -818,6 +934,9 @@ export class LiveRobotDataSource implements RobotDataSource {
       this.recordDecoderError(topic, message);
       return;
     }
+    if (this.a2w && schemaName && timestamp > 0n && A2W_CLOCK_TOPICS.has(topic)) {
+      this.updateRobotClock(timestamp, now, 'message');
+    }
     const recovered = this.decoderErrors.delete(topic);
     const previous = this.received.get(topic);
     const publish = !previous || now - previous.sinceUpdate >= this.config.inspectorIntervalMs;
@@ -826,6 +945,7 @@ export class LiveRobotDataSource implements RobotDataSource {
     if (publish) for (const listener of this.topicSubscribers.get(topic) ?? []) listener(summary);
     const isTransformUpdate = channel.schemaName === TF_TYPE || channel.schemaName === ALIGNMENT_TYPE;
     if (!previous || previous.note !== note || recovered ||
+        (this.lastGoalBlockReason === 'waiting_clock' && this.estimateRobotStampNs(now) !== undefined) ||
         (isTransformUpdate && this.frameSignature(now) !== this.lastFrameSignature)) this.refreshTopics();
   }
 
@@ -847,10 +967,39 @@ export class LiveRobotDataSource implements RobotDataSource {
     }
   }
 
+  private isLocalizerMode() {
+    return this.catalog.has(ALIGNMENT) || this.alignment !== undefined;
+  }
+
   private isAligned(now: number) {
     if (!this.a2w) return true;
-    const expectsLocalizer = this.catalog.get(ALIGNMENT)?.schemaName === ALIGNMENT_TYPE || this.alignment !== undefined;
-    return !expectsLocalizer || (this.alignment?.state === 4 && now < this.alignmentExpiry);
+    return !this.isLocalizerMode() || (this.alignment?.state === 4 && now < this.alignmentExpiry);
+  }
+
+  private updateRobotClock(robotNs: bigint, localMs: number, source: RobotClockAnchor['source']) {
+    if (robotNs < 0n || robotNs > MAX_ROS_STAMP_NS) return;
+    const anchor = this.clockAnchor;
+    if (anchor && anchor.robotNs - robotNs > A2W_LIVE_CONFIG.clockRewindNs) {
+      if (this.isLocalizerMode()) this.alignmentValidSinceRobotNs = robotNs;
+    } else if (anchor) {
+      const estimated = this.estimateRobotStampNs(localMs);
+      if (estimated !== undefined && robotNs < estimated) {
+        if (CLOCK_SOURCE_PRIORITY[source] < CLOCK_SOURCE_PRIORITY[anchor.source] ||
+          (source === anchor.source && robotNs < anchor.robotNs)) return;
+        robotNs = estimated;
+      }
+    }
+    this.clockAnchor = { robotNs, localMs, source };
+  }
+
+  private estimateRobotStampNs(nowMs: number): bigint | undefined {
+    const anchor = this.clockAnchor;
+    if (!anchor || nowMs - anchor.localMs > A2W_LIVE_CONFIG.clockAnchorMaxAgeMs) return;
+    const estimated = anchor.robotNs + BigInt(Math.max(0, Math.round((nowMs - anchor.localMs) * 1e6)));
+    if (estimated > MAX_ROS_STAMP_NS) return;
+    if (this.isLocalizerMode() && this.alignmentValidSinceRobotNs !== undefined &&
+      estimated < this.alignmentValidSinceRobotNs) return;
+    return estimated;
   }
 
   private updateMarkers(topic: string, updates: ReturnType<typeof decodeSceneMarkers>['updates'], now: number) {
@@ -946,6 +1095,11 @@ export class LiveRobotDataSource implements RobotDataSource {
     this.bodyStamp = undefined;
     this.alignment = undefined;
     this.alignmentExpiry = 0;
+    this.clockAnchor = undefined;
+    this.alignmentValidSinceRobotNs = undefined;
+    this.lastGoalSentAtMs = undefined;
+    clearTimeout(this.goalCooldownTimer);
+    this.goalCooldownTimer = undefined;
     this.pathClearStamp = 0n;
     this.localKey = undefined;
     this.localExpiresAt = 0;
@@ -1025,9 +1179,13 @@ export class LiveRobotDataSource implements RobotDataSource {
     });
     next.push(...this.mapTopics);
     const frameSignature = this.frameSignature(now);
-    if (frameSignature === this.lastFrameSignature && JSON.stringify(next) === JSON.stringify(this.topics)) return;
+    const goalBlockReason = this.a2w ? this.getGoalPublishAvailability().blockReason : undefined;
+    if (frameSignature === this.lastFrameSignature && goalBlockReason === this.lastGoalBlockReason &&
+      JSON.stringify(next) === JSON.stringify(this.topics)) return;
     this.lastFrameSignature = frameSignature;
+    this.lastGoalBlockReason = goalBlockReason;
     this.topics = next;
     for (const listener of this.topicListeners) listener();
   }
 }
+

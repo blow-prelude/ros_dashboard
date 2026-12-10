@@ -49,6 +49,14 @@ describe('map save HTTP client', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it('invokes fetcher without binding MapSaveClient as this (avoids Window Illegal invocation)', async () => {
+    const strictFetcher = vi.fn(function (this: unknown) {
+      if (this !== undefined) throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation");
+      return Promise.resolve(json(capability));
+    }) as unknown as typeof fetch;
+    const client = new MapSaveClient(prefix, strictFetcher);
+    await expect(client.status(new AbortController().signal)).resolves.toEqual(capability);
+  });
   it('cancels a streaming response immediately after 65536 bytes without Content-Length', async () => {
     const cancel = vi.fn();
     const stream = new ReadableStream<Uint8Array>({ start(controller) {
