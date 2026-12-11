@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { useUiStore } from '@/app/uiStore';
 import { TELEOP_GATEWAY_CONFIG } from '@/config/teleopGatewayConfig';
 import type {
-  RobotTeleopContract, TeleopAck, TeleopActionId, TeleopActionParams, TeleopExtensionAction,
+  RobotTeleopContract, TeleopActionId, TeleopActionParams, TeleopExtensionAction,
 } from '@/data/contracts';
 import { useDataSource } from '@/data/useDataSource';
 import { computeTeleopTwist, effectiveTeleopLimits, TELEOP_ACTION_SPECS } from './teleopConfig';
@@ -11,12 +11,6 @@ interface ExtensionRequest {
   action: TeleopExtensionAction;
   params?: TeleopActionParams;
   confirmation?: { title: string; description: string };
-}
-
-interface MotionSegment {
-  action: TeleopActionId;
-  deadlineMs: number;
-  firstFrame: boolean;
 }
 
 function isEditable(target: EventTarget | null): boolean {
@@ -33,6 +27,10 @@ export function useTeleopSnapshot(control: RobotTeleopContract | undefined) {
   return useSyncExternalStore(subscribe, readSnapshot);
 }
 
+/**
+ * Nine-key latch control without a lease handshake: a key or click starts a 20 Hz velocity heartbeat that the
+ * next direction replaces. Blur, page hiding, modal focus and disconnects all stop the robot and disarm the switch.
+ */
 export function useTeleop() {
   const control = useDataSource().teleop;
   const snapshot = useTeleopSnapshot(control);
@@ -41,7 +39,7 @@ export function useTeleop() {
   const [notice, setNotice] = useState('');
   const [confirmation, setConfirmation] = useState<ExtensionRequest | null>(null);
   const [actionPending, setActionPending] = useState(false);
-  const segmentRef = useRef<MotionSegment | null>(null);
+  const segmentRef = useRef<TeleopActionId | null>(null);
   const heartbeatRef = useRef<ReturnType<typeof setInterval>>();
   const confirmationRef = useRef<ExtensionRequest | null>(null);
   const actionPendingRef = useRef(false);
@@ -58,9 +56,9 @@ export function useTeleop() {
     setActiveAction(null);
   }, [endHeartbeat]);
 
-  const stop = useCallback((scope: 'session' | 'global') => {
+  const stop = useCallback(() => {
     clearDirection();
-    control?.stop(scope);
+    control?.stop();
   }, [clearDirection, control]);
 
   const cancelConfirmation = useCallback(() => {
@@ -71,85 +69,70 @@ export function useTeleop() {
   const disable = useCallback(() => useUiStore.getState().setTeleopEnabled(false), []);
 
   const enable = () => {
-    if (!control?.getSnapshot().canAcquire) return;
+    if (!control?.getSnapshot().available) return;
     setNotice('');
     useUiStore.getState().setTeleopEnabled(true);
-    control.acquire();
-    if (control.getSnapshot().lease === 'none') disable();
   };
 
   const tick = useCallback(() => {
-    const segment = segmentRef.current;
+    const action = segmentRef.current;
     const current = control?.getSnapshot();
-    if (!segment || !control || !current) return;
-
-    if (performance.now() >= segment.deadlineMs) {
-      stop('session');
-      setNotice('已达单次持续上限，已自动停车');
-      return;
-    }
+    if (action === null || !control || !current) return;
 
     const { capabilities, state } = current;
     const ui = useUiStore.getState();
     if (!ui.teleopEnabled || !current.motionReady || !capabilities || !state) {
-      stop('session');
+      stop();
       return;
     }
     const limits = effectiveTeleopLimits(ui.teleopSettings.limits, capabilities, state.effectiveCaps);
-    const result = control.sendVelocity(computeTeleopTwist(segment.action, limits), segment.firstFrame);
-    if (result === 'sent') segment.firstFrame = false;
-    if (result === 'blocked' && segmentRef.current === segment) stop('session');
+    // A congested socket only skips this frame; the robot-side watchdog stops motion if skipping ever persists.
+    if (control.sendVelocity(computeTeleopTwist(action, limits)) === 'blocked' && segmentRef.current === action) stop();
   }, [control, stop]);
 
   const activate = useCallback((action: TeleopActionId) => {
     const current = control?.getSnapshot();
-    if (!current || current.operatorConnection !== 'connected') return;
+    if (!current?.available) return;
     if (action === 'stop') {
       cancelConfirmation();
-      stop('global');
+      stop();
       return;
     }
 
     const ui = useUiStore.getState();
     if (!ui.teleopEnabled || ui.connectionModalOpen || ui.teleopSettingsModalOpen || ui.pipVideoExpandedModal ||
-        !current.motionReady || current.lease !== 'held' || !current.capabilities ||
-        confirmationRef.current || actionPendingRef.current) return;
-    if (!current.capabilities.supportsStrafe && (action === 'strafeLeft' || action === 'strafeRight')) {
-      stop('session');
+        !current.motionReady || confirmationRef.current || actionPendingRef.current) return;
+    if (!current.capabilities?.supportsStrafe && (action === 'strafeLeft' || action === 'strafeRight')) {
+      stop();
       setNotice('差速底盘已过滤平移指令');
       return;
     }
 
     endHeartbeat();
-    const segment: MotionSegment = {
-      action,
-      deadlineMs: performance.now() + current.capabilities.latchMaxDurationSec * 1_000,
-      firstFrame: true,
-    };
-    segmentRef.current = segment;
+    segmentRef.current = action;
     setActiveAction(action);
     setNotice('');
     tick();
-    if (segmentRef.current === segment) heartbeatRef.current = setInterval(tick, TELEOP_GATEWAY_CONFIG.heartbeatMs);
+    if (segmentRef.current === action) heartbeatRef.current = setInterval(tick, TELEOP_GATEWAY_CONFIG.heartbeatMs);
   }, [cancelConfirmation, control, endHeartbeat, stop, tick]);
+
 
   useEffect(() => {
     if (!control) return;
     const unsubscribeUi = useUiStore.subscribe((next, previous) => {
       if (previous.teleopEnabled && !next.teleopEnabled) {
-        clearDirection();
         cancelConfirmation();
-        if (control.getSnapshot().lease !== 'none') control.release();
+        if (segmentRef.current !== null) stop();
       }
     });
-    let previousLease = control.getSnapshot().lease;
+    let previousAvailable = control.getSnapshot().available;
     const unsubscribeControl = control.subscribe(() => {
       const current = control.getSnapshot();
-      const lostLease = previousLease !== 'none' && current.lease === 'none';
-      previousLease = current.lease;
-      if (lostLease) disable();
-      if (segmentRef.current && !current.motionReady) stop('session');
-      if (current.operatorConnection !== 'connected') cancelConfirmation();
+      const lostGateway = previousAvailable && !current.available;
+      previousAvailable = current.available;
+      if (lostGateway) disable();
+      if (segmentRef.current !== null && !current.motionReady) stop();
+      if (!current.available) cancelConfirmation();
     });
     const onKeyDown = (event: KeyboardEvent) => {
       const ui = useUiStore.getState();
@@ -164,7 +147,7 @@ export function useTeleop() {
       const operating = ui.teleopEnabled || confirmationRef.current !== null;
       if (shortcut && !operating) return;
       const action = shortcut ? 'stop' : TELEOP_ACTION_SPECS.find(({ id }) => ui.teleopSettings.keyMap[id] === key)?.id;
-      if (!action || (action !== 'stop' && !operating) || control.getSnapshot().operatorConnection !== 'connected') return;
+      if (!action || (action !== 'stop' && !operating) || !control.getSnapshot().available) return;
 
       event.preventDefault();
       activate(action);
@@ -179,20 +162,21 @@ export function useTeleop() {
     document.addEventListener('visibilitychange', onVisibilityChange);
     document.addEventListener('focusin', onFocusIn);
     return () => {
+      // Unmounting while moving must stop the robot now instead of waiting for its watchdog.
+      if (segmentRef.current !== null) stop();
       unsubscribeUi();
       unsubscribeControl();
       endHeartbeat();
       if (useUiStore.getState().teleopEnabled) disable();
-      if (control.getSnapshot().lease !== 'none') control.release();
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('pagehide', onBlur);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       document.removeEventListener('focusin', onFocusIn);
     };
-  }, [activate, cancelConfirmation, clearDirection, control, disable, endHeartbeat, stop]);
+  }, [activate, cancelConfirmation, control, disable, endHeartbeat, stop]);
 
-  const runAction = async (send: () => Promise<TeleopAck>) => {
+  const runAction = async (send: () => ReturnType<RobotTeleopContract['resetEstop']>) => {
     const version = ++actionVersionRef.current;
     actionPendingRef.current = true;
     setActionPending(true);
@@ -213,18 +197,13 @@ export function useTeleop() {
   };
 
   const dispatch = (request: ExtensionRequest) => {
-    const current = control?.getSnapshot();
-    if (!control || current?.operatorConnection !== 'connected' ||
-        (request.action !== 'damp' && current.lease !== 'held')) return;
-    void runAction(() => control.dispatchAction(request.action, request.params));
+    if (control?.getSnapshot().available) void runAction(() => control.dispatchAction(request.action, request.params));
   };
 
   const requestExtension = (request: ExtensionRequest) => {
-    const current = control?.getSnapshot();
-    if (!control || current?.operatorConnection !== 'connected' ||
-        (actionPendingRef.current && request.action !== 'damp') || confirmationRef.current || (request.action !== 'damp' && current.lease !== 'held')) return;
-    if (current.lease === 'held') stop('session');
-    if (request.action !== 'damp' && control.getSnapshot().lease !== 'held') return;
+    if (!control || actionPendingRef.current || confirmationRef.current) return;
+    // Opening a confirmation or dispatching an action first brings the robot to a standstill.
+    if (segmentRef.current !== null) stop();
     if (request.confirmation) {
       confirmationRef.current = request;
       setConfirmation(request);
@@ -244,7 +223,7 @@ export function useTeleop() {
     clearDirection();
     cancelConfirmation();
     control?.engageEstop();
-  };
+  }
 
   const resetEstop = () => {
     if (control && !actionPendingRef.current) void runAction(() => control.resetEstop());
@@ -252,8 +231,7 @@ export function useTeleop() {
 
   return {
     snapshot,
-    enabled: requested && snapshot?.lease === 'held',
-    acquiring: requested && snapshot?.lease === 'acquiring',
+    enabled: requested && snapshot?.available === true,
     activeAction,
     notice,
     confirmation,
@@ -261,7 +239,6 @@ export function useTeleop() {
     enable,
     disable,
     activate,
-    connectOperator: () => control?.connectOperator(),
     requestExtension,
     cancelConfirmation,
     confirm,

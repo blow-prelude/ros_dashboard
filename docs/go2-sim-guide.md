@@ -44,10 +44,10 @@ source /home/ww/program/projects/go2_sim_ws/install/local_setup.bash
 export ROS_DOMAIN_ID=117 ROS_LOCALHOST_ONLY=1 RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 
 ros2 run foxglove_bridge foxglove_bridge --ros-args \
-  --params-file deploy/go2-sim/foxglove-readonly.yaml
+  --params-file deploy/go2-sim/foxglove.yaml
 ```
 
-Bridge 默认监听 `127.0.0.1:8771`。该配置公布仿真 ROS 域的话题并保持只读。网页内置连接使用控制台同源的 `/api/go2-sim/ws`。若现场调整 `topic_whitelist`，网页能发现的话题随网关配置变化。
+Bridge 默认监听 `127.0.0.1:8771`，开启 `clientPublish` 与全话题公布。网页内置连接使用控制台同源的 `/api/go2-sim/ws`。
 
 ### 在终端 C 启动控制台
 
@@ -121,9 +121,9 @@ npm ci
 npm run build
 export GO2_SIM_SITE=localhost:8444
 export GO2_SIM_WEB_ROOT="$PWD/dist"
-export GO2_SIM_VIEWER_USER=viewer
-GO2_SIM_VIEWER_PASSWORD_HASH="$(caddy hash-password)"
-export GO2_SIM_VIEWER_PASSWORD_HASH
+export GO2_SIM_USER=operator
+GO2_SIM_PASSWORD_HASH="$(caddy hash-password)"
+export GO2_SIM_PASSWORD_HASH
 
 caddy validate --config deploy/go2-sim/Caddyfile --adapter caddyfile
 caddy run --config deploy/go2-sim/Caddyfile --adapter caddyfile
@@ -137,7 +137,7 @@ caddy run --config deploy/go2-sim/Caddyfile --adapter caddyfile
 import ../go2-sim/routes.caddy https://{$A2W_SITE}
 ```
 
-同一站点中，A2W 实时入口使用 `/api/a2w/ws` 和本机端口 `8765`，操作员入口使用 `/api/a2w/control-ws` 和 `8766`。Go2 使用 `/api/go2-sim/ws` 和 `8771`。旧部署须先把 Go2 的 Bridge、自定义代理和上游转发从 `8766` 迁移到 `8771`，再开启 A2W 操作员控制。在「连接管理」中切换活动会话。选择显示预设只会更新图层，重新打开页面后须显式连接。 [A2W 使用指南](a2w-live-deploy.md)
+同一站点中，A2W 使用 `/api/a2w/ws` 和本机端口 `8765`，Go2 使用 `/api/go2-sim/ws` 和 `8771`。在「连接管理」中切换活动会话。选择显示预设只会更新图层，重新打开页面后须显式连接。 [A2W 使用指南](a2w-live-deploy.md)
 
 ## 6. 故障排查
 
@@ -179,10 +179,10 @@ source /opt/ros/humble/setup.bash
 source /home/ww/program/projects/go2_sim_ws/install/local_setup.bash
 export ROS_DOMAIN_ID=117 ROS_LOCALHOST_ONLY=1 RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 ros2 run foxglove_bridge foxglove_bridge --ros-args \
-  --params-file deploy/go2-sim/foxglove-readonly.yaml -p port:=8877
+  --params-file deploy/go2-sim/foxglove.yaml -p port:=8877
 ```
 
-切换实际 DDS 域时，仿真或机器人节点、Bridge 与手动记录应使用同一个 Domain。网页读取已部署的 Bridge。握手要求网关关闭客户端发布、服务调用和参数写入等能力。
+切换实际 DDS 域时，仿真或机器人节点、Bridge 与手动记录应使用同一个 Domain。网页直接连接已部署的 Bridge，支持订阅观测与 `clientPublish` 指令发布（不开放参数、服务与资产能力）。
 
 ## 9. 自定义显示和话题监控
 

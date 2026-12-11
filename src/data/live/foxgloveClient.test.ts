@@ -50,17 +50,20 @@ it.each(['foxglove.sdk.v1', 'foxglove.websocket.v1'])('subscribes over %s with b
   client.dispose();
 });
 
-it('rejects a bridge advertising write capabilities', () => {
+it('accepts a bridge advertising clientPublish by default', () => {
   const socket = new TestSocket();
   const closed = vi.fn();
   const opened = vi.fn();
   const client = new FoxgloveClient('ws://localhost/api/a2w/ws',
     { opened, message: vi.fn(), catalog: vi.fn(), closed }, () => socket);
   socket.onopen?.(new Event('open'));
-  socket.message(JSON.stringify({ op: 'serverInfo', name: 'bridge', capabilities: ['clientPublish'] }));
-  expect(socket.close).toHaveBeenCalled();
-  expect(closed).toHaveBeenCalledWith(expect.stringContaining('只读'), false);
-  expect(opened).not.toHaveBeenCalled();
+  socket.message(JSON.stringify({
+    op: 'serverInfo', name: 'bridge', capabilities: ['clientPublish'], supportedEncodings: ['cdr'],
+  }));
+  expect(socket.close).not.toHaveBeenCalled();
+  expect(closed).not.toHaveBeenCalled();
+  expect(opened).toHaveBeenCalledOnce();
+  expect(client.canClientPublish()).toBe(true);
   client.dispose();
 });
 
@@ -129,7 +132,7 @@ it.each(['parameters', 'parametersSubscribe', 'services', 'assets'])('still reje
   try {
     socket.message(JSON.stringify({ op: 'serverInfo', capabilities: ['clientPublish', capability], supportedEncodings: ['cdr'] }));
     expect(opened).not.toHaveBeenCalled();
-    expect(closed).toHaveBeenCalledWith(expect.stringContaining('只读'), false);
+    expect(closed).toHaveBeenCalledWith(expect.stringContaining('不需要的参数、服务或资产能力'), false);
     expect(client.canClientPublish()).toBe(false);
   } finally {
     client.dispose();

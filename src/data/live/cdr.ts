@@ -93,12 +93,16 @@ export function encodePointStamped({ frameId, stampNs, x, y, z }: {
   return encodeStampedDoubles(utf8Bytes, stampNs, [x, y, z]);
 }
 
-export function encodeTwistStamped(
-  frameId: string, stampNs: bigint, { vx, vy, wz }: { vx: number; vy: number; wz: number },
-): Uint8Array {
-  if (stampNs < 0n || stampNs > MAX_ROS_STAMP_NS) throw new Error('速度指令 ROS 时间戳超出有效范围');
+/** geometry_msgs/msg/Twist: six 8-byte aligned float64 fields (linear xyz, angular xyz). */
+export function encodeTwist({ vx, vy, wz }: { vx: number; vy: number; wz: number }): Uint8Array {
   if (![vx, vy, wz].every(Number.isFinite)) throw new Error('速度指令必须为有限数值');
-  return encodeStampedDoubles(textEncoder.encode(frameId), stampNs, [vx, vy, 0, 0, 0, wz]);
+  const payload = new Uint8Array(52);
+  const view = new DataView(payload.buffer);
+  payload[1] = 1;
+  view.setFloat64(4, vx, true);
+  view.setFloat64(12, vy, true);
+  view.setFloat64(44, wz, true);
+  return payload;
 }
 
 export function encodeString(value: string): Uint8Array {
@@ -108,10 +112,6 @@ export function encodeString(value: string): Uint8Array {
   new DataView(payload.buffer).setUint32(4, utf8.length + 1, true);
   payload.set(utf8, 8);
   return payload;
-}
-
-export function encodeBool(value: boolean): Uint8Array {
-  return Uint8Array.of(0, 1, 0, 0, Number(value));
 }
 
 function encodeStampedDoubles(utf8Bytes: Uint8Array, stampNs: bigint, values: readonly number[]) {

@@ -10,9 +10,7 @@ https://{$A2W_SITE} {
 
 	route {
 		basic_auth * bcrypt {
-			{$A2W_VIEWER_USER} {$A2W_VIEWER_PASSWORD_HASH}
-			{$MAP_SAVE_OPERATOR_USER:} {$MAP_SAVE_OPERATOR_PASSWORD_HASH:}
-			{$TELEOP_OPERATOR_USER:} {$TELEOP_OPERATOR_PASSWORD_HASH:}
+			{$A2W_USER} {$A2W_PASSWORD_HASH}
 		}
 
 		@live {
@@ -27,22 +25,6 @@ https://{$A2W_SITE} {
 			rewrite /
 		}
 		respond /api/a2w/ws 403
-
-		handle /api/a2w/control-ws {
-			route {
-				@operator_ws {
-					method GET
-					header Upgrade websocket
-					expression `{http.auth.user.id} != "" && {http.auth.user.id} == "{$TELEOP_OPERATOR_USER:}" && {http.request.header.Origin} == "https://{$A2W_SITE}"`
-				}
-				reverse_proxy @operator_ws 127.0.0.1:8766 {
-					header_up -Authorization
-					header_up -Cookie
-					rewrite /
-				}
-				respond 403
-			}
-		}
 
 		@maps {
 			method GET HEAD

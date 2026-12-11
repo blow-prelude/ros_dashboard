@@ -1,10 +1,8 @@
 # Caddy 2.10+. Import inside the authenticated site route.
 # Arguments: external path prefix, exact site Origin, and loopback upstream.
+# Any site account may call; the injected token keeps the loopback sidecar closed to direct access.
 handle {args[0]}/* {
 	route {
-		@not_map_operator expression `{http.auth.user.id} != "{$MAP_SAVE_OPERATOR_USER:}" || {http.auth.user.id} == "" || "{$MAP_SAVE_TOKEN:}" == ""`
-		respond @not_map_operator 403
-
 		@map_save_read {
 			method GET
 			path_regexp ms_read ^{args[0]}/(status|jobs/[0-9a-f]{32})$

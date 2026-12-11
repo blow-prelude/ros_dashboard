@@ -21,18 +21,14 @@ const postures: Partial<Record<TeleopExtensionAction, [number, string]>> = {
 };
 const stopped = ({ vx, vy, wz }: Twist2D) => vx === 0 && vy === 0 && wz === 0;
 
+/** Offline stand-in for the robot adapter: one velocity heartbeat stream, no handshake. */
 export class MockTeleop implements RobotTeleopContract {
   private snapshot: TeleopSnapshot = {
-    operatorConnection: 'disconnected', capabilities: null, state: null, lease: 'none',
-    canAcquire: false, motionReady: false, message: '离线演示',
+    available: false, capabilities: null, state: null, motionReady: false, message: '',
   };
   private listeners = new Set<() => void>();
   private deadline: ReturnType<typeof setTimeout> | undefined;
-  private latchTimer: ReturnType<typeof setTimeout> | undefined;
-  private telemetry: ReturnType<typeof setInterval> | undefined;
-  private latchEnd = 0;
   private requestId = 0;
-  private currentTwist: Twist2D = ZERO;
 
   constructor(private readonly applyTwist: (twist: Twist2D) => void) {}
 
@@ -41,7 +37,6 @@ export class MockTeleop implements RobotTeleopContract {
     this.listeners.add(notify);
     return () => { this.listeners.delete(notify); };
   };
-  connectOperator() { /* The offline simulator has no operator connection to establish. */ }
 
   connect(device: DeviceProfile) {
     this.disconnect();
@@ -49,92 +44,65 @@ export class MockTeleop implements RobotTeleopContract {
     const { supportsStrafe, hardMaxVx, hardMaxVy, hardMaxWz } = device.capabilities;
     const hardMax = { maxVx: hardMaxVx, maxVy: hardMaxVy, maxWz: hardMaxWz };
     const capabilities: TeleopCapabilities = {
-      v: 1, robotId: device.id, adapterId: 'mock', chassisType: supportsStrafe ? 'omnidirectional' : 'differential',
-      supportsStrafe, commandTimeoutSec: 0.4, leaseTimeoutSec: 3, latchMaxDurationSec: 15, allowRemoteForceTakeover: false,
+      v: 1, robotName: device.name, adapterId: 'mock',
+      chassisType: supportsStrafe ? 'omnidirectional' : 'differential', supportsStrafe,
+      commandTimeoutSec: 0.4,
       speedCaps: { defaultLimits: { maxVx: 0.4, maxVy: supportsStrafe ? 0.25 : 0, maxWz: 0.6 }, hardMax },
       actions: supportsStrafe ? actions : {},
     };
     const state: TeleopAdapterState = {
-      v: 1, stampMs: Date.now(), adapterOnline: true, controlOwner: 'idle', leaseEpoch: 0, minMotionEpoch: 1,
-      holderTag: null, leaseRemainingMs: 0, latchRemainingMs: 0, relocalizeHoldActive: false, navPreempted: false,
-      estop: { latched: false, epoch: 0, sources: [], stopRpcConfirmed: true, measuredStopped: true },
-      effectiveCaps: hardMax, requestedCmdVel: ZERO,
+      v: 1, adapterOnline: true, controlOwner: 'idle', relocalizeHoldActive: false, navPreempted: false,
+      estopLatched: false, estopSources: [], effectiveCaps: hardMax,
       robotState: {
         fresh: true, fsmId: 3, fsmName: 'DEFAULT_MODE', speedLevel: 0, autoRecovery: false, processState: 'idle',
-        bodyHeight: { status: 'unknown', requested: null, measured: null },
       },
-      acks: [],
+      lastAck: null,
     };
-    this.update({ operatorConnection: 'connected', capabilities, state });
+    this.update({ available: true, capabilities, state });
   }
 
   disconnect() {
     this.clearMotion();
-    this.update({ operatorConnection: 'disconnected', capabilities: null, state: null, lease: 'none' });
+    this.update({ available: false, capabilities: null, state: null });
   }
 
-  acquire() {
-    const state = this.snapshot.state;
-    if (!state || !this.snapshot.canAcquire) return;
-    this.update({ lease: 'held', message: '已取得演示控制租约', state: {
-      ...state, controlOwner: 'teleop', leaseEpoch: state.leaseEpoch + 1, holderTag: 'demo',
-      leaseRemainingMs: 3000, navPreempted: true,
-    } });
-  }
-
-  release() {
+  stop() {
     this.clearMotion();
     const state = this.snapshot.state;
-    if (!state || this.snapshot.lease !== 'held') return;
-    this.update({ lease: 'none', message: '演示遥控已关闭', state: {
-      ...this.stoppedState(state), holderTag: null, leaseRemainingMs: 0,
-      controlOwner: state.estop.latched ? 'estop' : state.relocalizeHoldActive ? 'relocalize_hold' : 'idle',
-    } });
+    if (state && state.controlOwner !== 'idle') {
+      this.setState({ controlOwner: state.relocalizeHoldActive ? 'relocalize_hold' : 'idle' });
+    }
   }
 
-  stop(_scope: 'session' | 'global') {
-    this.clearMotion();
-    if (this.snapshot.state) this.update({ state: this.stoppedState(this.snapshot.state) });
-  }
-
-  sendVelocity(twist: Twist2D, newSegment: boolean) {
-    const { state, capabilities, motionReady } = this.snapshot;
-    if (!state || !capabilities || !motionReady || (!newSegment && this.latchEnd === 0) ||
-      ![twist.vx, twist.vy, twist.wz].every(Number.isFinite)) return 'blocked';
+  sendVelocity(twist: Twist2D) {
+    const { capabilities, motionReady, state } = this.snapshot;
+    if (!capabilities || !motionReady || !state || ![twist.vx, twist.vy, twist.wz].every(Number.isFinite)) {
+      return 'blocked';
+    }
     if (stopped(twist)) {
-      this.stop('session');
+      this.stop();
       return 'sent';
     }
-    if (newSegment) {
-      const duration = capabilities.latchMaxDurationSec * 1000;
-      this.latchEnd = Date.now() + duration;
-      clearTimeout(this.latchTimer);
-      this.latchTimer = setTimeout(() => {
-        this.stop('session');
-        this.update({ message: '已达单次持续上限，已自动停车' });
-      }, duration);
-      this.telemetry ??= setInterval(() => this.publishMotionState(), 200);
-    }
-    this.currentTwist = twist;
+    if (state.controlOwner !== 'teleop') this.setState({ controlOwner: 'teleop', navPreempted: true });
     this.applyTwist(twist);
-    if (newSegment) this.publishMotionState();
     clearTimeout(this.deadline);
-    this.deadline = setTimeout(() => this.stop('session'), capabilities.commandTimeoutSec * 1000);
+    this.deadline = setTimeout(() => this.stop(), capabilities.commandTimeoutSec * 1000);
     return 'sent';
   }
 
   async dispatchAction(action: TeleopExtensionAction, params?: TeleopActionParams) {
-    const { state, capabilities, lease } = this.snapshot;
+    const { state, capabilities } = this.snapshot;
     if (!state || !capabilities || !TELEOP_EXTENSION_ACTIONS.includes(action)) throw new Error('演示转接器未连接');
-    const ability = capabilities.actions[action];
-    if (!ability?.supported || (lease !== 'held' && action !== 'damp')) return this.ack(action, false, '当前演示动作不可用');
-    if (state.relocalizeHoldActive && action !== 'damp') return this.ack(action, false, '重定位 HOLD 已生效');
-    if (action === 'auto_recovery' && params?.enabled !== false) return this.ack(action, false, '演示背载保护禁止开启自动翻身');
+    if (!capabilities.actions[action]?.supported || (state.relocalizeHoldActive && action !== 'damp')) {
+      return this.ack(action, false, state.relocalizeHoldActive ? '重定位 HOLD 已生效' : '当前演示动作不可用');
+    }
+    if (action === 'auto_recovery' && params?.enabled !== false) {
+      return this.ack(action, false, '演示背载保护禁止开启自动翻身');
+    }
 
     const gait = params?.gait;
     const level = params?.level;
-    const next = this.stoppedState(state);
-    const robot = { ...next.robotState };
+    const robot = { ...state.robotState };
     switch (action) {
       case 'switch_gait':
         if (gait !== 'walk' && gait !== 'run' && gait !== 'climb') return this.ack(action, false, '步态参数无效');
@@ -154,7 +122,7 @@ export class MockTeleop implements RobotTeleopContract {
       }
     }
     this.clearMotion();
-    this.update({ state: { ...next, robotState: robot } });
+    this.setState({ robotState: robot, controlOwner: 'idle' });
     if (action === 'damp') this.setEstopSource('DAMP_LATCH', true);
     if (action === 'recovery_stand') this.setEstopSource('DAMP_LATCH', false);
     return this.ack(action, true, '演示动作已确认');
@@ -162,84 +130,59 @@ export class MockTeleop implements RobotTeleopContract {
 
   async resetEstop() {
     const state = this.snapshot.state;
-    if (!state || state.estop.sources.length !== 1 || !state.estop.sources.includes('WEB_SOFT_ESTOP') ||
-      !state.estop.measuredStopped) return this.ack('estop_reset', false, '当前演示急停无法复位');
-    this.setEstopSource('WEB_SOFT_ESTOP', false);
+    if (!state || state.estopSources.length !== 1 || !state.estopSources.includes('WEB_ESTOP')) {
+      return this.ack('estop_reset', false, '当前演示急停无法复位');
+    }
+    this.setEstopSource('WEB_ESTOP', false);
     return this.ack('estop_reset', true, '演示网页急停已复位');
   }
 
-  engageEstop() { this.setEstopSource('WEB_SOFT_ESTOP', true); }
+  engageEstop() { this.setEstopSource('WEB_ESTOP', true); }
 
   simulateInterlock(kind: 'relocalize_hold' | 'local_estop', active = true) {
-    const state = this.snapshot.state;
-    if (!state) return;
     if (kind === 'local_estop') {
       this.setEstopSource('LOCAL_ROS_ESTOP', active);
       return;
     }
+    const estop = this.snapshot.state?.estopLatched;
     this.clearMotion();
-    this.update({ state: {
-      ...this.stoppedState(state), relocalizeHoldActive: active, navPreempted: true,
-      controlOwner: state.estop.latched ? 'estop' : active ? 'relocalize_hold' :
-        this.snapshot.lease === 'held' ? 'teleop' : 'idle',
-    } });
+    this.setState({ relocalizeHoldActive: active, navPreempted: true,
+      controlOwner: estop ? 'estop' : active ? 'relocalize_hold' : 'idle' });
+  }
+
+  private setState(patch: Partial<TeleopAdapterState>) {
+    const state = this.snapshot.state;
+    if (state) this.update({ state: { ...state, ...patch } });
   }
 
   private setEstopSource(source: TeleopEstopSource, active: boolean) {
     const state = this.snapshot.state;
-    if (!state || state.estop.sources.includes(source) === active) return;
+    if (!state || state.estopSources.includes(source) === active) return;
+    const sources = active ? [...state.estopSources, source] : state.estopSources.filter((entry) => entry !== source);
     this.clearMotion();
-    const sources = active ? [...state.estop.sources, source] : state.estop.sources.filter((entry) => entry !== source);
-    const latched = sources.length > 0;
-    this.update({ state: {
-      ...this.stoppedState(state),
-      controlOwner: latched ? 'estop' : state.relocalizeHoldActive ? 'relocalize_hold' :
-        this.snapshot.lease === 'held' ? 'teleop' : 'idle',
-      estop: { ...state.estop, latched, sources, epoch: state.estop.epoch + 1, measuredStopped: true },
-    } });
+    this.setState({ estopSources: sources, estopLatched: sources.length > 0,
+      controlOwner: sources.length ? 'estop' : state.relocalizeHoldActive ? 'relocalize_hold' : 'idle' });
   }
 
   private ack(action: string, ok: boolean, message: string): TeleopAck {
-    const state = this.snapshot.state;
     const ack: TeleopAck = {
-      action, reqId: `demo-${++this.requestId}`, leaseEpoch: state?.leaseEpoch ?? 0,
-      phase: ok ? 'succeeded' : 'failed', code: ok ? 0 : -1, message, atMs: Date.now(),
+      action, reqId: `demo-${++this.requestId}`, ok, code: ok ? 0 : -1, message, atMs: Date.now(),
     };
-    if (state) this.update({ state: { ...state, acks: [...state.acks.slice(-7), ack] } });
+    this.setState({ lastAck: ack });
     return ack;
-  }
-
-  private stoppedState(state: TeleopAdapterState): TeleopAdapterState {
-    return {
-      ...state, minMotionEpoch: state.minMotionEpoch + 1, latchRemainingMs: 0, requestedCmdVel: ZERO,
-      estop: { ...state.estop, measuredStopped: true },
-    };
   }
 
   private clearMotion() {
     clearTimeout(this.deadline);
-    clearTimeout(this.latchTimer);
-    clearInterval(this.telemetry);
-    this.telemetry = undefined;
-    this.latchEnd = 0;
-    this.currentTwist = ZERO;
     this.applyTwist(ZERO);
-  }
-
-  private publishMotionState() {
-    const state = this.snapshot.state;
-    if (state) this.update({ state: {
-      ...state, stampMs: Date.now(), latchRemainingMs: Math.max(0, this.latchEnd - Date.now()),
-      requestedCmdVel: this.currentTwist, estop: { ...state.estop, measuredStopped: stopped(this.currentTwist) },
-    } });
   }
 
   private update(patch: Partial<TeleopSnapshot>) {
     const next = { ...this.snapshot, ...patch };
-    const { state, lease } = next;
-    next.canAcquire = Boolean(state && lease === 'none' && !state.relocalizeHoldActive);
-    next.motionReady = Boolean(state && lease === 'held' && !state.relocalizeHoldActive && !state.estop.latched &&
-      (state.robotState.fsmId === 3 || state.robotState.fsmId === 4 || state.robotState.fsmId === 5));
+    const { state } = next;
+    const fsm = state?.robotState.fsmId;
+    next.motionReady = next.available && !!state && !state.relocalizeHoldActive && !state.estopLatched &&
+      (fsm === 3 || fsm === 4 || fsm === 5);
     this.snapshot = next;
     for (const notify of this.listeners) notify();
   }

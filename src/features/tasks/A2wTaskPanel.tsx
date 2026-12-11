@@ -66,7 +66,7 @@ function availabilityBadge(availability: GoalPublishAvailability): {
     case 'teleop_active':
       return { label: '遥控或急停占用', tone: 'warning' };
     case 'unsupported_gateway':
-      return { label: '仅只读', tone: 'danger' };
+      return { label: '不可下发', tone: 'danger' };
     default:
       return { label: '未连接' };
   }
@@ -87,11 +87,6 @@ function A2wGoalCard({ connected }: { connected: boolean }) {
   const recordReceipt = useUiStore((s) => s.recordA2wGoalReceipt);
 
   const [cooldownTick, setCooldownTick] = useState(0);
-
-  const operatorStatus = useSyncExternalStore(
-    useCallback((notify) => source.teleop?.subscribe(notify) ?? (() => {}), [source]),
-    () => source.teleop?.getSnapshot().operatorConnection,
-  );
 
   const availabilityKey = useSyncExternalStore(
     useCallback((notify) => {
@@ -185,13 +180,6 @@ function A2wGoalCard({ connected }: { connected: boolean }) {
           {badge.label}
         </span>
       </div>
-
-      {connected && operatorStatus && operatorStatus !== 'connected' && (
-        <button type="button" className="wb-btn wb-btn-sm" disabled={operatorStatus === 'connecting'}
-          onClick={() => source.teleop?.connectOperator()}>
-          {operatorStatus === 'connecting' ? '正在连接控制网关' : '连接控制网关'}
-        </button>
-      )}
 
       <div className="wb-goal-mode-row" data-armed={quickSend}>
         <label htmlFor="a2w-goal-quick-send">点击即发送（单次直发）</label>

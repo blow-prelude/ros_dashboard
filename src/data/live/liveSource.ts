@@ -1,7 +1,7 @@
 ﻿import { A2W_SCENE } from '@/config/a2wViewportConfig';
 import { GO2_SIM_DEVICE_ID, GO2_SIM_LIVE_CONFIG, GO2_SIM_SCENE, GO2_SIM_TOPICS, GO2_SIM_TOPIC_TYPES } from '@/config/go2SimConfig';
 import { MAP_SAVE_CONFIG, MAP_SAVE_PREFIXES, MAP_SAVE_UNAVAILABLE } from '@/config/mapSaveConfig';
-import { TELEOP_GATEWAY_CONFIG, TELEOP_TOPICS } from '@/config/teleopGatewayConfig';
+import { TELEOP_TOPICS } from '@/config/teleopGatewayConfig';
 import { A2W_LIVE_CONFIG, A2W_TOPICS } from '@/config/unitreeA2wConfig';
 import { NETWORK_VALIDATION } from '@/config/workbenchConfig';
 import type {
@@ -61,7 +61,7 @@ const MAX_ACTIVE_MARKER_POINTS = 100_000;
 const ASSETS = [A2W_TOPICS.pcd, A2W_TOPICS.tomogram];
 const PATHS = new Set<string>([A2W_TOPICS.pct, A2W_TOPICS.pctRaw, A2W_TOPICS.scan]);
 
-const READ_ONLY = 'A2W 真机只读接入';
+const A2W_LIVE = 'A2W 网关接入';
 const WAITING_ROBOT_CLOCK = '等待机器人 ROS 时钟同步';
 const CLOCK_SOURCE_PRIORITY = { alignment: 3, server_time: 2, message: 1 } as const;
 const UNAVAILABLE: HardwareMetrics = {
@@ -204,7 +204,7 @@ export class LiveRobotDataSource implements RobotDataSource {
     this.staticTopics = this.a2w ? A2W_STATIC_TOPICS : GO2_SIM_STATIC_TOPICS;
     this.frames = this.simulation ? new TfBuffer({ ...GO2_SIM_LIVE_CONFIG, worldFrame: GO2_SIM_SCENE.worldFrame }) :
       generic ? new TfBuffer({ ...GO2_SIM_LIVE_CONFIG, worldFrame: 'odom' }) : new TfBuffer();
-    const readOnly = this.simulation ? '仿真只读接入' : this.a2w ? READ_ONLY : 'ROS 2 只读接入';
+    const remoteOnly = this.simulation ? '仿真只读接入' : this.a2w ? A2W_LIVE : 'ROS 2 只读接入';
     this.device = {
       id: this.simulation ? GO2_SIM_DEVICE_ID : this.a2w ? 'unitree-a2w' : 'generic-ros',
       name: this.simulation ? GO2_SIM_LIVE_CONFIG.gatewayName :
@@ -214,23 +214,16 @@ export class LiveRobotDataSource implements RobotDataSource {
       domainId: generic ? options.domainId ?? NETWORK_VALIDATION.domainId.defaultValue : this.config.robotDomainId,
       agentReady: true,
       description: this.simulation ? GO2_SIM_LIVE_CONFIG.deviceDescription :
-        this.a2w ? '通过当前站点的 A2W 网关读取 ROS 2 图层' : '通过手动配置的 Foxglove 网关读取 ROS 2 话题',
+        this.a2w ? '通过当前站点的 A2W 网关查看 ROS 2 图层，并下发导航目标与遥控指令' : '通过手动配置的 Foxglove 网关读取 ROS 2 话题',
       capabilities: {
         canTeleop: false, supportsStrafe: false, canNavigate: false, canMapping: false, canSaveMap: false,
         hardMaxVx: 0, hardMaxVy: 0, hardMaxWz: 0,
-        disabledReasons: { navigate: readOnly, mapping: readOnly, saveMap: readOnly },
+        disabledReasons: { navigate: remoteOnly, mapping: remoteOnly, saveMap: remoteOnly },
       },
     };
     this.devices = [this.device];
-    if (this.a2w) {
-      this.teleop = new LiveTeleop({
-        url: () => websocketUrl(TELEOP_GATEWAY_CONFIG.operatorPath),
-        socketFactory: options.socketFactory,
-        connected: () => this.status === 'connected',
-        changed: () => this.refreshTopics(),
-      });
-    }
-    this.note = `${this.gatewayName} 只读网关未连接`;
+    if (this.a2w) this.teleop = new LiveTeleop(() => this.refreshTopics());
+    this.note = `${this.gatewayName} 网关未连接`;
     this.refreshTopics();
   }
 
@@ -253,16 +246,17 @@ export class LiveRobotDataSource implements RobotDataSource {
     if (this.status !== 'connected') {
       return { ...unavailable, blockReason: 'disconnected', reason: '请先连接 A2W 网关' };
     }
-    if (!this.teleop?.availableForGoal()) {
+    const teleop = this.teleop;
+    if (!this.client?.canClientPublish() || !teleop) {
       return { ...unavailable, blockReason: 'unsupported_gateway',
-        reason: '连接操作员网关后可发送导航目标（需部署 Foxglove Bridge ≥ 3.7.0）' };
+        reason: '当前网关不支持指令发布，请使用 deploy/a2w/foxglove.yaml 启动 Foxglove Bridge' };
     }
 
     const blocked = { ...unavailable, gatewaySupported: true };
-    if (this.teleop.getSnapshot().state?.staticNavPreempted) {
+    if (teleop.getSnapshot().state?.staticNavPreempted) {
       return { ...blocked, blockReason: 'static_nav_preempted', reason: '静态导航已被遥控抢占，重新启动导航后可发送目标' };
     }
-    if (this.teleop.navBlocked()) {
+    if (teleop.navBlocked()) {
       return { ...blocked, blockReason: 'teleop_active', reason: '遥控持有控制权或急停已锁存，暂不能发送导航目标' };
     }
     const now = performance.now();
@@ -309,7 +303,7 @@ export class LiveRobotDataSource implements RobotDataSource {
       return { ...receipt, ok: false, blockReason: 'send_failed',
         message: error instanceof Error ? error.message : '目标点编码失败' };
     }
-    if (!this.teleop?.publishGoal(topic, goalSchemaName, payload)) {
+    if (!this.client?.publishClientMessage(topic, goalSchemaName, payload)) {
       return { ...receipt, ok: false, blockReason: 'send_failed', message: '目标点发送失败，请检查 A2W 网关连接' };
     }
 
@@ -492,7 +486,7 @@ export class LiveRobotDataSource implements RobotDataSource {
 
   disconnect() {
     this.desired = false;
-    this.teleop?.disconnect();
+    this.teleop?.detach();
     this.generation++;
     clearTimeout(this.retryTimer);
     clearInterval(this.healthTimer);
@@ -502,7 +496,7 @@ export class LiveRobotDataSource implements RobotDataSource {
     this.simClockStamp = undefined;
     this.resetScene();
     this.abortMaps();
-    this.setStatus('disconnected', `${this.gatewayName} 只读网关未连接`);
+    this.setStatus('disconnected', `${this.gatewayName} 网关未连接`);
     this.refreshTopics();
   }
 
@@ -602,18 +596,20 @@ export class LiveRobotDataSource implements RobotDataSource {
   private startSocket() {
     if (!this.desired) return;
     const generation = ++this.generation;
-    this.setStatus('disconnected', `正在连接 ${this.gatewayName} 只读网关…`);
+    this.setStatus('disconnected', `正在连接 ${this.gatewayName} 网关…`);
     try {
       const events = {
         opened: (protocol: string) => {
           if (generation !== this.generation) return;
           this.retry = 0;
           this.healthTimer = setInterval(() => {
-            this.teleop?.expireObserved();
+            this.teleop?.expire();
             if (!this.isAligned(performance.now())) this.clearNavigation();
             this.refreshTopics();
           }, this.config.healthIntervalMs);
-          this.setStatus('connected', `${this.gatewayName} 只读 · ${protocol}`);
+          const client = this.client;
+          if (client) this.teleop?.attach(client);
+          this.setStatus('connected', `${this.gatewayName} · ${protocol}`);
           if (this.a2w) this.refreshTopics();
           this.ensureMaps();
         },
@@ -641,7 +637,6 @@ export class LiveRobotDataSource implements RobotDataSource {
         this.endpoint?.href ?? this.options.url ?? websocketUrl(this.config.websocketPath), events, this.options.socketFactory, {
           gatewayName: this.gatewayName,
           handshakeMs: this.config.websocketHandshakeMs,
-          allowClientPublish: false,
           acceptsChannel: ({ topic, id }) => this.catalog.get(topic)?.id === id,
         },
       );
@@ -652,7 +647,7 @@ export class LiveRobotDataSource implements RobotDataSource {
   }
 
   private onSocketClosed(reason: string, retry: boolean) {
-    this.teleop?.disconnect();
+    this.teleop?.detach();
     this.generation++;
     this.client = undefined;
     clearInterval(this.healthTimer);
@@ -688,7 +683,6 @@ export class LiveRobotDataSource implements RobotDataSource {
     const previous = this.catalog;
     this.catalog = new Map();
     for (const channel of channels) {
-      if (channel.topic === TELEOP_TOPICS.grant) continue;
       const current = this.catalog.get(channel.topic);
       if (!current || this.channelPriority(channel) > this.channelPriority(current)) this.catalog.set(channel.topic, channel);
     }
@@ -711,7 +705,7 @@ export class LiveRobotDataSource implements RobotDataSource {
     }
     for (const { topic } of removed) {
       this.dropTopic(topic);
-      if (TELEOP_READ_TOPICS.has(topic)) this.teleop?.removeObserved(topic);
+      if (TELEOP_READ_TOPICS.has(topic)) this.teleop?.forget(topic);
     }
     if (this.a2w && removed.some(({ topic }) => topic === A2W_TOPICS.pct)) this.clearLocal();
     if (this.a2w && removed.some(({ topic }) => topic === ALIGNMENT)) {

@@ -57,11 +57,11 @@ function MotionControls() {
   const dismissUpgrade = useUiStore((state) => state.dismissTeleopKeyUpgrade);
   const openSettings = useUiStore((state) => state.setTeleopSettingsModalOpen);
   const teleop = useTeleop();
-  const { snapshot, enabled, acquiring, activeAction, notice } = teleop;
+  const { snapshot, enabled, activeAction, notice } = teleop;
   const capabilities = snapshot?.capabilities;
   const adapter = snapshot?.state;
   const demo = source.mode === 'mock';
-  const operatorConnected = snapshot?.operatorConnection === 'connected';
+  const available = snapshot?.available === true;
   const movementAvailable = enabled && snapshot?.motionReady && !teleop.confirmation && !teleop.actionPending;
   const limits = capabilities && adapter
     ? effectiveTeleopLimits(settings.limits, capabilities, adapter.effectiveCaps)
@@ -80,7 +80,7 @@ function MotionControls() {
         <span className="wb-panel-title">遥控总开关</span>
         <div className="wb-panel-actions">
           <Switch.Root className="wb-switch" aria-label="启用键盘遥控总开关"
-            checked={enabled} disabled={!enabled && (acquiring || !snapshot?.canAcquire)}
+            checked={enabled} disabled={!enabled && !available}
             onCheckedChange={(on) => on ? teleop.enable() : teleop.disable()}>
             <Switch.Thumb className="wb-switch-thumb" />
           </Switch.Root>
@@ -91,17 +91,10 @@ function MotionControls() {
         </div>
       </div>
 
-      {!demo && !operatorConnected && (
-        <button type="button" className="wb-btn wb-btn-sm" disabled={snapshot?.operatorConnection === 'connecting'}
-          onClick={teleop.connectOperator}>
-          {snapshot?.operatorConnection === 'connecting' ? '正在连接操作员通道' : '连接操作员通道'}
-        </button>
-      )}
       <div className="wb-teleop-badges">
         <span className="wb-badge" data-tone={enabled ? 'accent' : 'neutral'}>
-          {enabled ? (demo ? '已启用 · 演示' : '已取得控制租约') : acquiring ? '等待租约确认' : '未使能'}
+          {enabled ? (demo ? '已启用 · 演示' : '已启用') : '未使能'}
         </span>
-        {acquiring && <button type="button" className="wb-btn wb-btn-sm" onClick={teleop.disable}>取消申请</button>}
         {enabled && !snapshot?.motionReady && <span className="wb-badge" data-tone="warning">运动暂不可用</span>}
         {capabilities && (
           <span className="wb-badge">{capabilities.supportsStrafe ? '全向底盘' : '差速底盘 · 过滤平移'}</span>
@@ -121,7 +114,7 @@ function MotionControls() {
               <button key={spec.id} type="button" className="wb-keycap"
                 aria-label={`${key} ${spec.label}`} aria-pressed={isStop ? undefined : active}
                 data-kind={isStop ? 'stop' : 'move'} data-filtered={filtered} data-pressed={active}
-                disabled={isStop ? !operatorConnected : !movementAvailable}
+                disabled={isStop ? !available : !movementAvailable}
                 title={filtered ? '差速底盘自动过滤' : spec.commandDesc} onClick={() => teleop.activate(spec.id)}>
                 <span className="wb-keycap-letter">{key}</span>
                 <span className="wb-keycap-sub">{spec.label} {filtered ? '· 已过滤' : spec.shortArrow}</span>
@@ -140,7 +133,7 @@ function MotionControls() {
 
       {capabilities && (Object.keys(capabilities.actions).length > 0
         ? <TeleopExtensions capabilities={capabilities} teleop={teleop} />
-        : operatorConnected && (
+        : available && (
           <fieldset className="wb-teleop-control-group">
             <legend>安全</legend>
             <TeleopEstopControls teleop={teleop} />

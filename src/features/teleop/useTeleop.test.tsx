@@ -23,46 +23,40 @@ function resetStore() {
   });
 }
 
-function testOperator() {
+function testTeleopAdapter() {
   const limits = { maxVx: 0.3, maxVy: 0.25, maxWz: 0.6 };
-  const zero = { vx: 0, vy: 0, wz: 0 };
   const callbacks = new Set<() => void>();
   let snapshot: TeleopSnapshot = {
-    operatorConnection: 'connected', canAcquire: true, lease: 'none', motionReady: false, message: '',
+    available: true, motionReady: true, message: '',
     capabilities: {
-      v: 1, robotId: 'test', adapterId: 'test', chassisType: 'omnidirectional', supportsStrafe: true,
-      commandTimeoutSec: 0.4, leaseTimeoutSec: 3, latchMaxDurationSec: 15, allowRemoteForceTakeover: false,
-      speedCaps: { defaultLimits: limits, hardMax: limits }, actions: {},
+      v: 1, robotName: 'Unitree A2W', adapterId: 'test', chassisType: 'omnidirectional', supportsStrafe: true,
+      commandTimeoutSec: 0.4, speedCaps: { defaultLimits: limits, hardMax: limits }, actions: {},
     },
     state: {
-      v: 1, stampMs: 0, adapterOnline: true, controlOwner: 'idle', leaseEpoch: 0, minMotionEpoch: 1,
-      holderTag: null, leaseRemainingMs: 0, latchRemainingMs: 0, relocalizeHoldActive: false,
-      navPreempted: false, acks: [], requestedCmdVel: zero, effectiveCaps: limits,
-      estop: { latched: false, epoch: 0, sources: [], stopRpcConfirmed: true, measuredStopped: true },
+      v: 1, adapterOnline: true, controlOwner: 'idle', relocalizeHoldActive: false,
+      navPreempted: false, estopLatched: false, estopSources: [], effectiveCaps: limits,
       robotState: {
         fresh: true, fsmId: 3, fsmName: 'DEFAULT_MODE', speedLevel: 0, autoRecovery: false,
-        processState: 'idle', bodyHeight: { status: 'unknown', requested: null, measured: null },
+        processState: 'idle',
       },
+      lastAck: null,
     },
   };
   const update = (patch: Partial<TeleopSnapshot>) => {
     snapshot = { ...snapshot, ...patch };
     for (const notify of callbacks) notify();
   };
-  const sendVelocity = vi.fn<(_twist: Twist2D, _newSegment: boolean) => ReturnType<RobotTeleopContract['sendVelocity']>>()
+  const sendVelocity = vi.fn<(_twist: Twist2D) => ReturnType<RobotTeleopContract['sendVelocity']>>()
     .mockReturnValue('sent');
-  const release = vi.fn(() => update({ lease: 'none', motionReady: false }));
+  const stop = vi.fn();
   const teleop: RobotTeleopContract & { disconnect: () => void } = {
     getSnapshot: () => snapshot,
     subscribe: (notify) => {
       callbacks.add(notify);
       return () => { callbacks.delete(notify); };
     },
-    connectOperator: vi.fn(),
-    disconnect: () => update({ lease: 'none', motionReady: false, operatorConnection: 'disconnected' }),
-    acquire: () => update({ lease: 'acquiring', canAcquire: false }),
-    release,
-    stop: vi.fn(),
+    disconnect: () => update({ available: false, motionReady: false }),
+    stop,
     sendVelocity,
     dispatchAction: async () => { throw new Error('no advertised extension'); },
     resetEstop: async () => { throw new Error('no estop'); },
@@ -71,7 +65,7 @@ function testOperator() {
   const source = Object.assign<RobotDataSource, Partial<RobotDataSource>>(new MockRobotDataSource('rover-02'), {
     mode: 'live', liveProfile: 'a2w', teleop,
   });
-  return { source, update, sendVelocity, release };
+  return { source, update, sendVelocity, stop };
 }
 
 describe('useTeleop & TeleopPanel safety behavior', () => {
@@ -112,12 +106,11 @@ describe('useTeleop & TeleopPanel safety behavior', () => {
     expect(source.getCurrentTwist()).toEqual({ vx: 0.3, vy: 0, wz: 0.6 });
     fireEvent.keyDown(window, { key: 'k' });
     expect(source.getCurrentTwist()).toEqual({ vx: 0, vy: 0, wz: 0 });
-    expect(screen.getByRole('switch', { name: '启用键盘遥控总开关' })).toBeChecked();
-
+    expect(useUiStore.getState().teleopEnabled).toBe(true);
     act(() => source.dispose());
   });
 
-  it('allows lateral strafe when switched to omnidirectional Rover-02 and honors custom key/speed settings', () => {
+  it('allows omnidirectional strafing on N / , and stops on Space / Escape', () => {
     const source = new MockRobotDataSource('rover-02');
     render(
       <DataSourceProvider source={source}>
@@ -125,26 +118,25 @@ describe('useTeleop & TeleopPanel safety behavior', () => {
       </DataSourceProvider>,
     );
 
-    act(() => {
-      useUiStore.getState().saveTeleopSettings({
-        keyMap: { ...DEFAULT_TELEOP_SETTINGS.keyMap, forward: 'w', strafeLeft: 'a' },
-        limits: { maxVx: 0.45, maxVy: 0.35, maxWz: 0.8 },
-      });
-    });
     fireEvent.click(screen.getByRole('switch', { name: '启用键盘遥控总开关' }));
+    fireEvent.keyDown(window, { key: 'n' });
+    expect(source.getCurrentTwist().vy).toBeGreaterThan(0);
 
-    fireEvent.keyDown(window, { key: 'a' });
-    expect(source.getCurrentTwist()).toEqual({ vx: 0, vy: 0.35, wz: 0 });
-    fireEvent.keyUp(window, { key: 'a' });
+    fireEvent.keyDown(window, { key: ',' });
+    expect(source.getCurrentTwist().vy).toBeLessThan(0);
 
-    fireEvent.keyDown(window, { key: 'w' });
-    expect(source.getCurrentTwist()).toEqual({ vx: 0.45, vy: 0, wz: 0 });
-    fireEvent.keyUp(window, { key: 'w' });
+    fireEvent.keyDown(window, { key: ' ' });
+    expect(source.getCurrentTwist()).toEqual({ vx: 0, vy: 0, wz: 0 });
 
+    fireEvent.keyDown(window, { key: 'i' });
+    expect(source.getCurrentTwist().vx).toBeGreaterThan(0);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(source.getCurrentTwist()).toEqual({ vx: 0, vy: 0, wz: 0 });
+    expect(useUiStore.getState().teleopEnabled).toBe(true);
     act(() => source.dispose());
   });
 
-  it('keeps click motion latched until timeout and requires a new explicit input to move', () => {
+  it('keeps click motion latched continuously without artificial 15s cutoff', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
     const source = new MockRobotDataSource('rover-02');
     const result = render(<DataSourceProvider source={source}><TeleopPanel /></DataSourceProvider>);
@@ -155,14 +147,11 @@ describe('useTeleop & TeleopPanel safety behavior', () => {
       expect(key).toHaveAttribute('aria-pressed', 'true');
       expect(source.getCurrentTwist().wz).toBeLessThan(0);
       fireEvent.pointerLeave(key);
-      act(() => vi.advanceTimersByTime(100));
+      act(() => vi.advanceTimersByTime(16_000));
       expect(source.getCurrentTwist().vx).toBeGreaterThan(0);
-
-      act(() => vi.advanceTimersByTime(15_000));
-      expect(source.getCurrentTwist()).toEqual({ vx: 0, vy: 0, wz: 0 });
       expect(screen.getByRole('switch', { name: '启用键盘遥控总开关' })).toBeChecked();
-      fireEvent.keyDown(window, { key: 'o', repeat: true });
-      expect(source.getCurrentTwist().vx).toBe(0);
+      fireEvent.keyDown(window, { key: 'k' });
+      expect(source.getCurrentTwist()).toEqual({ vx: 0, vy: 0, wz: 0 });
     } finally {
       result.unmount();
       source.dispose();
@@ -170,13 +159,12 @@ describe('useTeleop & TeleopPanel safety behavior', () => {
     }
   });
 
-  it('sends a 20Hz heartbeat and retries an unsent segment start after backpressure', () => {
+  it('sends a 20Hz heartbeat and disables teleop when gateway drops availability', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
-    const { source, update, sendVelocity } = testOperator();
+    const { source, update, sendVelocity } = testTeleopAdapter();
     const result = render(<DataSourceProvider source={source}><TeleopPanel /></DataSourceProvider>);
     try {
       fireEvent.click(screen.getByRole('switch', { name: '启用键盘遥控总开关' }));
-      act(() => update({ lease: 'held', motionReady: true }));
       sendVelocity.mockReturnValueOnce('backpressure');
       fireEvent.keyDown(window, { key: 'i' });
       expect(sendVelocity).toHaveBeenCalledTimes(1);
@@ -184,11 +172,11 @@ describe('useTeleop & TeleopPanel safety behavior', () => {
       expect(sendVelocity).toHaveBeenCalledTimes(1);
       act(() => vi.advanceTimersByTime(51));
       expect(sendVelocity.mock.calls).toEqual([
-        [{ vx: 0.3, vy: 0, wz: 0 }, true],
-        [{ vx: 0.3, vy: 0, wz: 0 }, true],
-        [{ vx: 0.3, vy: 0, wz: 0 }, false],
+        [{ vx: 0.3, vy: 0, wz: 0 }],
+        [{ vx: 0.3, vy: 0, wz: 0 }],
+        [{ vx: 0.3, vy: 0, wz: 0 }],
       ]);
-      act(() => update({ lease: 'none', motionReady: false, message: '控制连接拥塞，遥控已关闭' }));
+      act(() => update({ available: false, motionReady: false, message: '控制连接拥塞，遥控已关闭' }));
       act(() => vi.advanceTimersByTime(150));
       expect(sendVelocity).toHaveBeenCalledTimes(3);
       expect(screen.getByRole('switch', { name: '启用键盘遥控总开关' })).not.toBeChecked();
@@ -198,22 +186,6 @@ describe('useTeleop & TeleopPanel safety behavior', () => {
       source.dispose();
       vi.useRealTimers();
     }
-  });
-
-  it('cancels an in-flight acquire when the window loses focus', () => {
-    const { source, update, sendVelocity, release } = testOperator();
-    const result = render(<DataSourceProvider source={source}><TeleopPanel /></DataSourceProvider>);
-    fireEvent.click(screen.getByRole('switch', { name: '启用键盘遥控总开关' }));
-    expect(screen.getByText('等待租约确认')).toBeInTheDocument();
-    expect(screen.getByRole('switch', { name: '启用键盘遥控总开关' })).not.toBeChecked();
-    fireEvent.blur(window);
-    expect(release).toHaveBeenCalledOnce();
-    act(() => update({ lease: 'held', motionReady: true }));
-    fireEvent.keyDown(window, { key: 'i' });
-    expect(sendVelocity).not.toHaveBeenCalled();
-    expect(screen.getByRole('switch', { name: '启用键盘遥控总开关' })).not.toBeChecked();
-    result.unmount();
-    act(() => source.dispose());
   });
 
   it('shows and acknowledges a pending nine-key migration', () => {
@@ -226,7 +198,7 @@ describe('useTeleop & TeleopPanel safety behavior', () => {
     act(() => source.dispose());
   });
 
-  it('stops before a high-risk confirmation while retaining the lease', async () => {
+  it('applies routine gaits immediately and confirms only high-risk actions after stopping', async () => {
     const source = new MockRobotDataSource('rover-02');
     render(<DataSourceProvider source={source}><TeleopPanel /></DataSourceProvider>);
     fireEvent.click(screen.getByRole('switch', { name: '启用键盘遥控总开关' }));
@@ -237,22 +209,30 @@ describe('useTeleop & TeleopPanel safety behavior', () => {
     expect(screen.getByRole('button', { name: '直立' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '应用高度' })).toBeDisabled();
 
+    // Routine gait switch executes directly without modal confirmation
     fireEvent.click(screen.getByRole('button', { name: '跑步' }));
-    expect(screen.getByRole('dialog', { name: '切换到跑步步态' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(await screen.findByText('演示动作已确认')).toBeInTheDocument();
+    expect(screen.getByText('RUN')).toBeInTheDocument();
     expect(source.getCurrentTwist().vx).toBe(0);
-    expect(source.teleop?.getSnapshot().lease).toBe('held');
+
+    // High-risk stand_down stops active motion and opens confirmation dialog while keeping switch armed
+    fireEvent.keyDown(window, { key: 'i' });
+    expect(source.getCurrentTwist().vx).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: '趴下' }));
+    expect(screen.getByRole('dialog', { name: '确认趴下' })).toBeInTheDocument();
+    expect(source.getCurrentTwist().vx).toBe(0);
+    expect(useUiStore.getState().teleopEnabled).toBe(true);
     fireEvent.keyDown(window, { key: 'i' });
     expect(source.getCurrentTwist().vx).toBe(0);
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(source.getCurrentTwist().vx).toBe(0);
-    expect(source.teleop?.getSnapshot().lease).toBe('held');
+    expect(useUiStore.getState().teleopEnabled).toBe(true);
 
-    fireEvent.click(screen.getByRole('button', { name: '跑步' }));
+    fireEvent.click(screen.getByRole('button', { name: '趴下' }));
     fireEvent.click(screen.getByRole('button', { name: '确认执行' }));
-    expect(await screen.findByText('演示动作已确认')).toBeInTheDocument();
-    expect(screen.getByText('RUN')).toBeInTheDocument();
-    expect(source.getCurrentTwist().vx).toBe(0);
+    expect(await screen.findByText('STAND_DOWN')).toBeInTheDocument();
     act(() => source.dispose());
   });
 
@@ -299,7 +279,7 @@ describe('useTeleop & TeleopPanel safety behavior', () => {
     expect(useUiStore.getState().teleopEnabled).toBe(false);
     act(() => useUiStore.getState().setTeleopSettingsModalOpen(false));
 
-    // Editable focus releases the lease even without a key event.
+    // Editable focus disables teleop even without a key event.
     fireEvent.click(screen.getByRole('switch', { name: '启用键盘遥控总开关' }));
     fireEvent.keyDown(window, { key: 'm' });
     fireEvent.focusIn(screen.getByRole('textbox', { name: 'test-input' }));

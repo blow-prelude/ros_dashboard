@@ -106,7 +106,7 @@ describe('A2W goal card & toolbar workflow', () => {
 
     render(<App dataSource={source} />);
 
-    expect(screen.getByText('仅只读')).toBeInTheDocument();
+    expect(screen.getByText('不可下发')).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: '点击即发送' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '发送目标点' })).toBeDisabled();
     expect(screen.getByText(/Foxglove Bridge ≥ 3\.7\.0/)).toBeInTheDocument();

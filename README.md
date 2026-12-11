@@ -50,11 +50,11 @@ npm run preview -- --host 127.0.0.1
    export A2W_ROBOT_WS=/home/unitree/legbot_3D_Nav_ros2
 
    ssh "$A2W_ROBOT_SSH" "mkdir -p -- '$A2W_ROBOT_WS/deploy/a2w'"
-   scp deploy/a2w/foxglove-readonly.yaml deploy/a2w/a2w_map_contract.py \
+   scp deploy/a2w/foxglove.yaml deploy/a2w/a2w_map_contract.py \
      "$A2W_ROBOT_SSH:$A2W_ROBOT_WS/deploy/a2w/"
    ```
 
-2. **机器狗终端，启动只读 Foxglove Bridge。** 保持该终端运行，ROS Domain 要与狗端建图或导航栈一致，示例使用 `28`。
+2. **机器狗终端，启动 Foxglove Bridge（单通道 `8765`）。** 保持该终端运行，ROS Domain 要与狗端建图或导航栈一致，示例使用 `28`。
 
    ```bash
    cd /home/unitree/legbot_3D_Nav_ros2
@@ -63,33 +63,34 @@ npm run preview -- --host 127.0.0.1
    export ROS_DOMAIN_ID=28
    export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
    ros2 run foxglove_bridge foxglove_bridge --ros-args \
-     -r __node:=a2w_readonly_bridge \
-     --params-file deploy/a2w/foxglove-readonly.yaml
+     -r __node:=a2w_bridge \
+     --params-file deploy/a2w/foxglove.yaml
    ```
 
-3. **控制台终端，转发实时数据。** 保持 SSH 终端运行。两套流程均使用这条转发，只占用控制台 `127.0.0.1:8765`。
+3. **控制台终端，转发实时数据。** 使用windows原生的ssh转发。两套流程均使用这条转发，只占用控制台 `127.0.0.1:8765` 与 `8768`。
 
    ```bash
-   ssh -N -T -o ExitOnForwardFailure=yes \
-     -L 127.0.0.1:8765:127.0.0.1:8765 "$A2W_ROBOT_SSH"
+   /mnt/c/Windows/System32/OpenSSH/ssh.exe -N -T -o ExitOnForwardFailure=yes \
+     -L 127.0.0.1:8765:127.0.0.1:8765 \
+     -L 127.0.0.1:8768:127.0.0.1:8768 "$A2W_ROBOT_SSH"
    ```
 
-4. **控制台另一终端，构建并启动网页网关。** 在本项目根目录执行。运行 `caddy hash-password` 时输入网页查看账号的密码。
+4. **控制台另一终端，构建并启动网页网关。** 在本项目根目录执行。运行 `caddy hash-password` 时输入网页登录账号的密码（单账号即拥有查看、导航目标点、遥控与地图保存全部权限）。
 
    ```bash
    npm ci
    npm run build
    export A2W_SITE=localhost:8443
    export A2W_WEB_ROOT="$PWD/dist"
-   export A2W_VIEWER_USER=viewer
-   A2W_VIEWER_PASSWORD_HASH="$(caddy hash-password)"
-   export A2W_VIEWER_PASSWORD_HASH
+   export A2W_USER=operator
+   A2W_PASSWORD_HASH="$(caddy hash-password)"
+   export A2W_PASSWORD_HASH
    caddy run --config deploy/a2w/Caddyfile --adapter caddyfile
    ```
 
-   首次访问时，把该 Caddy 实例数据目录下的 `pki/authorities/local/root.crt` 加入浏览器信任。用 `caddy environ` 查看 `caddy.AppDataDir`。然后打开 [https://localhost:8443/](https://localhost:8443/)，使用 `viewer` 和刚设置的密码登录。跨电脑查看时，用浏览器能解析的控制台主机名替换 `A2W_SITE`，并用相同的主机名和端口访问。真机预设通过这个网关接入 ROS 与地图。 [Caddy 本地 HTTPS](https://caddyserver.com/docs/automatic-https#local-https)
+   首次访问时，把该 Caddy 实例数据目录下的 `pki/authorities/local/root.crt` 加入浏览器信任。用 `caddy environ` 查看 `caddy.AppDataDir`。然后打开 [https://localhost:8443/](https://localhost:8443/)，使用刚设置的账号密码登录。跨电脑查看时，用浏览器能解析的控制台主机名替换 `A2W_SITE`，并用相同的主机名和端口访问。真机预设通过这个单通道网关接入 ROS、目标点发布、遥控与地图。 [Caddy 本地 HTTPS](https://caddyserver.com/docs/automatic-https#local-https)
 
-遥控和网页导航目标通过独立的操作员账号、控制 Bridge 和 SSH 隧道接入。 [启用操作员控制](docs/a2w-live-deploy.md#九启用操作员控制)
+遥控、导航目标点与狗端转接启动详见：[A2W 真机部署与遥控指南](docs/a2w-live-deploy.md#九网页遥控与导航目标)。
 
 ### 查看实时建图
 

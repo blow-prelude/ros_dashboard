@@ -1,10 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { TELEOP_TOPICS } from '@/config/teleopGatewayConfig';
 import { CdrReader, encodeString } from './cdr';
-import type { FoxgloveSocket } from './foxgloveClient';
+import { FoxgloveClient, type FoxgloveSocket } from './foxgloveClient';
 import { LiveTeleop } from './liveTeleop';
 
-class OperatorSocket implements FoxgloveSocket {
+class GatewaySocket implements FoxgloveSocket {
   protocol = 'foxglove.sdk.v1';
   binaryType: BinaryType = 'arraybuffer';
   bufferedAmount = 0;
@@ -23,6 +23,7 @@ class OperatorSocket implements FoxgloveSocket {
   receive(value: object) {
     this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(value) }));
   }
+  /** Deliver an adapter message the way a bridge does: a binary frame on an existing subscription. */
   publish(channelId: number, value: object) {
     const subscriptions = this.sent.flatMap(({ op, subscriptions }) => op === 'subscribe'
       ? subscriptions as { channelId: number; id: number }[] : []);
@@ -41,149 +42,196 @@ class OperatorSocket implements FoxgloveSocket {
     return this.frames.filter((frame) => new DataView(frame.buffer).getUint32(1, true) === id)
       .map((frame) => new CdrReader(frame.subarray(5)));
   }
-  actions(): Array<{ reqId: string; kind: string; clientSeq: number; motionEpoch: number }> {
+  actions(): Array<{ reqId: string; action: string; params?: object }> {
     return this.framesFor(TELEOP_TOPICS.action).map((frame) => JSON.parse(frame.string()));
+  }
+  velocities() {
+    return this.framesFor(TELEOP_TOPICS.velocity).map((frame) =>
+      Array.from({ length: 6 }, () => frame.f64()));
   }
 }
 
-const caps = { maxVx: 0.6, maxVy: 0.35, maxWz: 1.0 };
-const velocity = { vx: 1, vy: -1, wz: -1.2 };
-const adapterState = {
-  v: 1, stampMs: 10_000, adapterOnline: true, controlOwner: 'idle',
-  leaseEpoch: 0, minMotionEpoch: 1, holderTag: null, leaseRemainingMs: 0, latchRemainingMs: 0,
-  relocalizeHoldActive: false, navPreempted: false, effectiveCaps: caps, requestedCmdVel: { vx: 0, vy: 0, wz: 0 },
-  estop: { latched: false, epoch: 0, sources: [], stopRpcConfirmed: true, measuredStopped: true },
-  robotState: { fresh: true, fsmId: 3, fsmName: 'DEFAULT_MODE', speedLevel: 0, autoRecovery: false, processState: 'idle',
-    bodyHeight: { status: 'unknown', requested: null, measured: null } },
-  acks: [],
+const CAPABILITIES = 12;
+const STATE = 13;
+const limits = { maxVx: 0.6, maxVy: 0.35, maxWz: 1.0 };
+const capabilities = {
+  v: 1, robotName: 'Unitree A2W', adapterId: 'unitree_a2w_sport', chassisType: 'omnidirectional', supportsStrafe: true,
+  commandTimeoutSec: 0.4, speedCaps: { defaultLimits: limits, hardMax: limits },
+  actions: { stand_down: { supported: true }, body_height: { supported: false, min: 0.3, max: 0.5, step: 0.02 } },
 };
+const adapterState = {
+  v: 1, adapterOnline: true, controlOwner: 'idle', relocalizeHoldActive: false, navPreempted: false,
+  estopLatched: false, estopSources: [], effectiveCaps: limits,
+  robotState: {
+    fresh: true, fsmId: 3, fsmName: 'DEFAULT_MODE', speedLevel: 0, autoRecovery: false, processState: 'idle',
+  },
+  lastAck: null,
+};
+const zero = [0, 0, 0, 0, 0, 0];
 
-const ack = (reqId: string, action: string) => ({ reqId, leaseEpoch: 7, action, phase: 'succeeded', message: 'OK', atMs: 10_000, code: 0 });
-
-function setup() {
+/** One shared gateway socket, as LiveRobotDataSource owns it: no second connection, no handshake. */
+function setup(serverCapabilities: string[] = ['time', 'clientPublish']) {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
-  const socket = new OperatorSocket();
-  const teleop = new LiveTeleop({ url: () => 'ws://localhost/api/a2w/control-ws', socketFactory: () => socket,
-    connected: () => true, changed: () => {} });
-  teleop.connectOperator();
-  socket.receive({ op: 'serverInfo', capabilities: ['clientPublish', 'time'], supportedEncodings: ['cdr'] });
+  const socket = new GatewaySocket();
+  const changed = vi.fn();
+  const teleop = new LiveTeleop(changed);
+  const client = new FoxgloveClient('ws://localhost/api/a2w/ws',
+    { opened: vi.fn(), message: (ch, data) => teleop.observe(ch.topic, data), catalog: vi.fn(), closed: vi.fn() }, () => socket);
+  teleop.attach(client);
+  socket.receive({ op: 'serverInfo', capabilities: serverCapabilities, supportedEncodings: ['cdr'] });
   socket.receive({ op: 'advertise', channels: [
-    { id: 12, topic: TELEOP_TOPICS.capabilities, schemaName: 'std_msgs/msg/String', encoding: 'cdr' },
-    { id: 13, topic: TELEOP_TOPICS.state, schemaName: 'std_msgs/msg/String', encoding: 'cdr' },
-    { id: 14, topic: TELEOP_TOPICS.grant, schemaName: 'std_msgs/msg/String', encoding: 'cdr' },
+    { id: CAPABILITIES, topic: TELEOP_TOPICS.capabilities, schemaName: 'std_msgs/msg/String', encoding: 'cdr' },
+    { id: STATE, topic: TELEOP_TOPICS.state, schemaName: 'std_msgs/msg/String', encoding: 'cdr' },
   ] });
-  const time = new Uint8Array(9);
-  time[0] = 2;
-  new DataView(time.buffer).setBigUint64(1, 10_000_000_000n, true);
-  socket.onmessage?.(new MessageEvent('message', { data: time.buffer }));
-  socket.publish(12, {
-    v: 1, robotId: 'a2w', adapterId: 'unitree_a2w_sport', chassisType: 'omnidirectional', supportsStrafe: true,
-    commandTimeoutSec: 0.4, leaseTimeoutSec: 3, latchMaxDurationSec: 15, allowRemoteForceTakeover: false,
-    speedCaps: { defaultLimits: caps, hardMax: caps }, actions: { stand_down: { supported: true } },
-  });
-  socket.publish(13, adapterState);
-  const held = { ...adapterState, controlOwner: 'teleop', leaseEpoch: 7, holderTag: 'op-***', leaseRemainingMs: 2900 };
-  return { socket, teleop, held, grant(arm = true) {
-    const request = socket.actions().find(({ kind }) => kind === 'lease_acquire')!;
-    const state = { ...held, acks: [ack(request.reqId, request.kind)] };
-    socket.publish(13, state);
-    expect(teleop.getSnapshot().lease).toBe(arm ? 'acquiring' : 'none');
-    socket.publish(14, { v: 1, reqId: request.reqId, leaseEpoch: 7,
-      leaseToken: '9'.repeat(32), leaseTokenHash8: '0123abcd' });
-    expect(teleop.getSnapshot().lease).toBe(arm ? 'held' : 'none');
-  } };
+  client.setTopics([TELEOP_TOPICS.capabilities, TELEOP_TOPICS.state]);
+  socket.publish(CAPABILITIES, capabilities);
+  socket.publish(STATE, adapterState);
+  return { socket, teleop, client, changed };
 }
 
 afterEach(() => vi.useRealTimers());
 
-it('retries a single correlated lease request and fences queued velocity on stop', async () => {
-  const { teleop, socket, held, grant } = setup();
+it('streams clamped velocity over the shared socket once the adapter is online', () => {
+  const { socket, teleop, changed } = setup();
   try {
-    teleop.acquire();
-    expect(teleop.sendVelocity(velocity, true)).toBe('blocked');
-    vi.advanceTimersByTime(250);
-    expect(socket.actions()).toHaveLength(2);
-    expect(socket.actions()[1]).toEqual(socket.actions()[0]);
-    grant();
-    expect(teleop.sendVelocity(velocity, true)).toBe('sent');
-    const sent = socket.framesFor(TELEOP_TOPICS.velocity)[0];
-    expect(sent.header().frame_id).toBe('v1:7:0123abcd:1:1');
-    expect([sent.f64(), sent.f64(), sent.f64(), sent.f64(), sent.f64(), sent.f64()]).toEqual([0.6, -0.35, 0, 0, 0, -1]);
-    teleop.stop('global');
-    const stop = socket.actions().find(({ kind }) => kind === 'global_stop')!;
-    expect(stop.motionEpoch).toBeGreaterThan(1);
-    expect(socket.framesFor(TELEOP_TOPICS.velocity)).toHaveLength(4);
-    expect(teleop.sendVelocity(velocity, true)).toBe('blocked');
-    socket.publish(13, { ...held, minMotionEpoch: stop.motionEpoch + 1, acks: [ack(stop.reqId, stop.kind)] });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(teleop.sendVelocity(velocity, false)).toBe('blocked');
-    expect(teleop.sendVelocity(velocity, true)).toBe('sent');
-    expect(socket.framesFor(TELEOP_TOPICS.velocity).at(-1)?.header().frame_id)
-      .toBe(`v1:7:0123abcd:${stop.motionEpoch + 1}:1`);
-  } finally { teleop.disconnect(); }
+    expect(teleop.getSnapshot()).toMatchObject({ available: true, motionReady: true, message: '' });
+    expect(changed).toHaveBeenCalled();
+    expect(teleop.sendVelocity({ vx: 1, vy: -1, wz: -1.2 })).toBe('sent');
+    expect(teleop.sendVelocity({ vx: 1, vy: -1, wz: -1.2 })).toBe('sent');
+    expect(socket.velocities()).toEqual([[0.6, -0.35, 0, 0, 0, -1], [0.6, -0.35, 0, 0, 0, -1]]);
+    expect(socket.sent.filter(({ op }) => op === 'advertise')).toEqual([
+      { op: 'advertise', channels: [
+        { id: 1, topic: TELEOP_TOPICS.velocity, encoding: 'cdr', schemaName: 'geometry_msgs/msg/Twist' },
+      ] },
+    ]);
+    expect(socket.sent.filter(({ op }) => op === 'subscribe')).toHaveLength(1);
+    teleop.detach();
+    expect(teleop.getSnapshot()).toMatchObject({
+      available: false, motionReady: false, capabilities: null, state: null, message: '等待连接 A2W 网关',
+    });
+    expect(teleop.sendVelocity({ vx: 0.1, vy: 0, wz: 0 })).toBe('blocked');
+  } finally { teleop.detach(); }
 });
 
-it('drops nonzero frames under sustained congestion and clears the lease', () => {
-  const { teleop, socket, grant } = setup();
+it('skips queued motion under congestion while stops always go out', () => {
+  const { socket, teleop } = setup();
   try {
-    teleop.acquire();
-    grant();
-    expect(teleop.sendVelocity(velocity, true)).toBe('sent');
     socket.bufferedAmount = 4097;
-    expect(teleop.sendVelocity(velocity, false)).toBe('backpressure');
-    vi.advanceTimersByTime(300);
-    expect(teleop.sendVelocity(velocity, false)).toBe('blocked');
-    expect(teleop.getSnapshot().lease).toBe('none');
-    expect(teleop.getSnapshot().message).toContain('拥塞');
-    expect(socket.framesFor(TELEOP_TOPICS.velocity)).toHaveLength(1);
-  } finally { teleop.disconnect(); }
-});
-
-it('cancels a pending hazardous action when a newer global stop is requested', async () => {
-  const { teleop, socket, held, grant } = setup();
-  try {
-    teleop.acquire();
-    grant();
-    teleop.stop('session');
-    const sessionStop = socket.actions().find(({ kind }) => kind === 'stop_session')!;
-    const outcome = teleop.dispatchAction('stand_down').catch((error: Error) => error.message);
-    teleop.stop('global');
-    const globalStop = socket.actions().find(({ kind }) => kind === 'global_stop')!;
-    socket.publish(13, { ...held, minMotionEpoch: globalStop.motionEpoch + 1,
-      acks: [ack(sessionStop.reqId, sessionStop.kind), ack(globalStop.reqId, globalStop.kind)] });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(socket.actions().filter(({ kind }) => kind === 'extension')).toEqual([]);
-    expect(await outcome).toContain('停车');
-  } finally { teleop.disconnect(); }
-});
-
-it('does not retry lease renewal when a congested browser has disarmed', () => {
-  const { teleop, socket, grant } = setup();
-  try {
-    teleop.acquire();
-    grant();
-    vi.advanceTimersByTime(1000);
-    const renewals = () => socket.actions().filter(({ kind }) => kind === 'lease_renew');
-    expect(renewals()).toHaveLength(1);
-    socket.bufferedAmount = 4097;
-    teleop.release();
+    expect(teleop.sendVelocity({ vx: 0.2, vy: 0, wz: 0 })).toBe('backpressure');
+    expect(teleop.sendVelocity({ vx: 0, vy: 0, wz: 0 })).toBe('sent');
     socket.bufferedAmount = 0;
-    vi.advanceTimersByTime(250);
-    expect(renewals()).toHaveLength(1);
-    expect(teleop.getSnapshot().lease).toBe('none');
-  } finally { teleop.disconnect(); }
+    teleop.stop();
+    expect(socket.actions()).toEqual([expect.objectContaining({ action: 'stop' })]);
+    expect(socket.velocities()).toEqual([zero, zero, zero, zero]);
+  } finally { teleop.detach(); }
 });
 
-it('stops retrying acquisition when the operator cancels while waiting for a grant', () => {
-  const { teleop, socket, grant } = setup();
+it('blocks motion on a stale state and on every robot interlock', () => {
+  const { socket, teleop } = setup();
   try {
-    teleop.acquire();
-    teleop.release();
-    vi.advanceTimersByTime(250);
-    expect(socket.actions().filter(({ kind }) => kind === 'lease_acquire')).toHaveLength(1);
-    // A grant for the initial in-flight acquire must be released without arming.
-    grant(false);
-    expect(socket.actions().filter(({ kind }) => kind === 'lease_release')).toHaveLength(1);
-    expect(teleop.getSnapshot().lease).toBe('none');
-  } finally { teleop.disconnect(); }
+    const blocked = (patch: object) => {
+      socket.publish(STATE, { ...adapterState, ...patch });
+      expect(teleop.getSnapshot().motionReady).toBe(false);
+      expect(teleop.sendVelocity({ vx: 0.2, vy: 0, wz: 0 })).toBe('blocked');
+    };
+    blocked({ estopLatched: true, estopSources: ['WEB_ESTOP'] });
+    expect(teleop.navBlocked()).toBe(true);
+    blocked({ relocalizeHoldActive: true });
+    blocked({ robotState: { ...adapterState.robotState, processState: 'switching_gait' } });
+    blocked({ robotState: { ...adapterState.robotState, fsmId: 1, fsmName: 'STAND_DOWN' } });
+    blocked({ adapterOnline: false });
+    socket.publish(STATE, { ...adapterState, controlOwner: 'teleop' });
+    expect(teleop.navBlocked()).toBe(true);
+    socket.publish(STATE, adapterState);
+    expect(teleop.navBlocked()).toBe(false);
+    vi.advanceTimersByTime(1201);
+    expect(teleop.sendVelocity({ vx: 0.2, vy: 0, wz: 0 })).toBe('blocked');
+    teleop.expire();
+    expect(teleop.getSnapshot()).toMatchObject({ state: null, motionReady: false, message: '等待转接器实时状态' });
+    expect(socket.velocities()).toHaveLength(0);
+  } finally { teleop.detach(); }
+});
+
+it('settles an action on the acknowledgement that carries its request id', async () => {
+  const { socket, teleop } = setup();
+  try {
+    const outcome = teleop.dispatchAction('stand_down');
+    const [request] = socket.actions();
+    expect(request).toMatchObject({ action: 'stand_down' });
+    expect(request.params).toBeUndefined();
+    expect(request.reqId).toMatch(/^[a-f0-9]{32}$/);
+    socket.publish(STATE, { ...adapterState, lastAck: {
+      reqId: 'unrelated', action: 'stand_down', ok: true, code: 0, message: '别的请求', atMs: 1,
+    } });
+    socket.publish(STATE, { ...adapterState, lastAck: {
+      reqId: request.reqId, action: 'stand_down', ok: false, code: 4001, message: '机器人正在运动', atMs: 2,
+    } });
+    await expect(outcome).resolves.toMatchObject({ ok: false, code: 4001, message: '机器人正在运动' });
+    expect(teleop.getSnapshot().state?.lastAck?.reqId).toBe(request.reqId);
+  } finally { teleop.detach(); }
+});
+
+it('rejects unsupported actions and drops unacknowledged ones on timeout or disconnect', async () => {
+  const { socket, teleop } = setup();
+  try {
+    await expect(teleop.dispatchAction('body_height', { height: 0.4 })).rejects.toThrow('当前无法执行该动作');
+    expect(socket.framesFor(TELEOP_TOPICS.action)).toHaveLength(0);
+    const acknowledged = teleop.dispatchAction('stand_down').then((ack) => ack.message, (error: Error) => error.message);
+    const timeout = teleop.dispatchAction('stand_down').catch((error: Error) => error.message);
+    vi.advanceTimersByTime(9999);
+    socket.publish(STATE, { ...adapterState, lastAck: {
+      reqId: socket.actions()[0].reqId, action: 'stand_down', ok: true, code: 0, message: 'OK', atMs: 3,
+    } });
+    expect(await acknowledged).toBe('OK');
+    vi.advanceTimersByTime(1);
+    expect(await timeout).toBe('控制指令超时，未收到机器人回执');
+    const dropped = teleop.dispatchAction('stand_down').catch((error: Error) => error.message);
+    teleop.detach();
+    expect(await dropped).toBe('A2W 网关已断开，动作未执行');
+  } finally { teleop.detach(); }
+});
+
+it('sends the emergency stop without waiting for the adapter and requests its reset', async () => {
+  const { socket, teleop } = setup();
+  try {
+    teleop.engageEstop();
+    expect(socket.velocities()).toEqual([zero, zero, zero]);
+    expect(socket.actions()).toEqual([expect.objectContaining({ action: 'estop' })]);
+    const reset = teleop.resetEstop();
+    const [, request] = socket.actions();
+    expect(request).toMatchObject({ action: 'estop_reset' });
+    socket.publish(STATE, { ...adapterState, lastAck: {
+      reqId: request.reqId, action: 'estop_reset', ok: true, code: 0, message: '已复位', atMs: 3,
+    } });
+    await expect(reset).resolves.toMatchObject({ ok: true, message: '已复位' });
+  } finally { teleop.detach(); }
+});
+
+it('stays unavailable on a gateway without client publishing or before capabilities arrive', () => {
+  const denied = setup(['time']);
+  try {
+    expect(denied.teleop.getSnapshot()).toMatchObject({ available: false, motionReady: false });
+    expect(denied.teleop.getSnapshot().message).toContain('网关不支持指令发布');
+    expect(denied.teleop.sendVelocity({ vx: 0.2, vy: 0, wz: 0 })).toBe('blocked');
+    expect(denied.socket.frames).toHaveLength(0);
+  } finally { denied.teleop.detach(); }
+  const { teleop } = setup();
+  try {
+    teleop.forget(TELEOP_TOPICS.capabilities);
+    expect(teleop.getSnapshot()).toMatchObject({
+      available: false, motionReady: false, message: '等待转接器能力声明',
+    });
+  } finally { teleop.detach(); }
+});
+
+it('ignores malformed adapter messages and latches on either emergency signal', () => {
+  const { socket, teleop } = setup();
+  try {
+    socket.publish(CAPABILITIES, { v: 2 });
+    socket.publish(STATE, { v: 1, adapterOnline: true, estopSources: 'WEB_ESTOP' });
+    expect(teleop.getSnapshot()).toMatchObject({ available: true, motionReady: true });
+    expect(teleop.getSnapshot().capabilities).toMatchObject({ adapterId: 'unitree_a2w_sport', robotName: 'Unitree A2W' });
+    socket.publish(STATE, { ...adapterState, estopSources: ['WEB_ESTOP'] });
+    expect(teleop.getSnapshot()).toMatchObject({ motionReady: false, state: { estopLatched: true } });
+  } finally { teleop.detach(); }
 });

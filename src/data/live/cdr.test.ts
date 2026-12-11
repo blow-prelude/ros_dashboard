@@ -1,5 +1,5 @@
 ﻿import { expect, it } from 'vitest';
-import { CdrReader, encodeBool, encodePointStamped, encodeString, encodeTwistStamped } from './cdr';
+import { CdrReader, encodePointStamped, encodeString, encodeTwist } from './cdr';
 
 const point = { frameId: 'map', stampNs: 123_456_789_012n, x: 1.25, y: -2.5, z: 3.75 };
 
@@ -42,17 +42,21 @@ it.each([
 });
 
 
-it('encodes all TwistStamped fields with ROS alignment and zero unused axes', () => {
-  const reader = new CdrReader(encodeTwistStamped('v1:2:0123abcd:5:6', 5_000_000_090n, { vx: 1, vy: -0.5, wz: 0.25 }));
-  expect(reader.header()).toEqual({ frame_id: 'v1:2:0123abcd:5:6', stamp: { sec: 5, nanosec: 90 } });
+it('encodes geometry_msgs/msg/Twist field by field with ROS alignment', () => {
+  const reader = new CdrReader(encodeTwist({ vx: 1, vy: -0.5, wz: 0.25 }));
   expect(Array.from({ length: 6 }, () => reader.f64())).toEqual([1, -0.5, 0, 0, 0, 0.25]);
   expect(reader.remaining).toBe(0);
 });
 
-it('encodes ROS String and Bool with CDR encapsulation', () => {
-  const text = new CdrReader(encodeString('停车'));
-  expect(text.string()).toBe('停车');
-  expect(text.remaining).toBe(0);
-  expect(encodeBool(true)).toEqual(Uint8Array.of(0, 1, 0, 0, 1));
-  expect(encodeBool(false)).toEqual(Uint8Array.of(0, 1, 0, 0, 0));
+// Reference bytes from ROS 2 Humble rclpy.serialization for the same message.
+it('matches the ROS 2 wire bytes for Twist and String', () => {
+  const hex = (payload: Uint8Array) => [...payload].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  expect(hex(encodeTwist({ vx: 1, vy: -0.5, wz: 0.25 })))
+    .toBe(`00010000000000000000f03f000000000000e0bf${'0'.repeat(48)}000000000000d03f`);
+  expect(encodeTwist({ vx: 0, vy: 0, wz: 0 })).toEqual(Uint8Array.from([0, 1, 0, 0, ...new Array(48).fill(0)]));
+  expect(hex(encodeString('停车'))).toBe('0001000007000000e5819ce8bda600');
+});
+
+it.each([{ vx: NaN }, { vy: Infinity }, { wz: -Infinity }])('rejects a non-finite Twist input %#', (input) => {
+  expect(() => encodeTwist({ vx: 0, vy: 0, wz: 0, ...input })).toThrow(/速度指令/);
 });

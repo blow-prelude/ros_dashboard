@@ -56,7 +56,7 @@ it('connects, disconnects, and switches to a different saved gateway only on req
   const session = within(dialog).getByRole('region', { name: '当前网关会话' });
   expect(within(session).getByRole('status')).toHaveTextContent(/^正在连接/);
   act(() => sockets[0].announce());
-  expect(within(session).getByRole('status')).toHaveTextContent(/只读 · foxglove/);
+  expect(within(session).getByRole('status')).toHaveTextContent(/ROS 2 · foxglove/);
   await user.click(within(session).getByRole('button', { name: '断开当前会话' }));
   expect(sockets[0].close).toHaveBeenCalledOnce();
   await user.click(within(session).getByRole('button', { name: '重新连接 Cart 1' }));

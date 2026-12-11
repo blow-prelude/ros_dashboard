@@ -24,7 +24,6 @@ export type FoxgloveSocketFactory = (url: string, protocols: string[]) => Foxglo
 
 interface Events {
   opened(protocol: string, session: string | undefined): void;
-  clientPublishChanged?(protocol: string): void;
   closed(reason: string, retry: boolean): void;
   catalog(channels: readonly FoxgloveChannel[]): void;
   message(channel: FoxgloveChannel, data: Uint8Array, timestamp: bigint): void;
@@ -36,7 +35,6 @@ interface Events {
 interface FoxgloveOptions {
   gatewayName: string;
   handshakeMs: number;
-  allowClientPublish?: boolean;
   acceptsChannel?: (channel: FoxgloveChannel) => boolean;
 }
 
@@ -174,12 +172,12 @@ export class FoxgloveClient {
           this.stop('Foxglove 握手缺少有效能力清单', false);
           return;
         }
-        const hasClientPublish = data.capabilities.includes('clientPublish');
-        if ((hasClientPublish && this.options.allowClientPublish !== true) ||
-          data.capabilities.some((value) => UNNEEDED_CAPABILITIES.has(value))) {
-          this.stop('Foxglove 网关未配置为只读', false);
+        // Client publishing is always welcome; parameters, services and assets stay out of the web console.
+        if (data.capabilities.some((value) => UNNEEDED_CAPABILITIES.has(value))) {
+          this.stop('Foxglove 网关开放了网页不需要的参数、服务或资产能力', false);
           return;
         }
+        const hasClientPublish = data.capabilities.includes('clientPublish');
         if (!this.socket || !PROTOCOLS.includes(this.socket.protocol)) return;
         clearTimeout(this.handshakeTimer);
         const session = typeof data.sessionId === 'string' ? data.sessionId : undefined;
@@ -187,19 +185,14 @@ export class FoxgloveClient {
           this.stop('Foxglove 上游会话已切换，重新连接', true);
           return;
         }
-        const canClientPublish = this.options.allowClientPublish === true && hasClientPublish &&
-          Array.isArray(data.supportedEncodings) && data.supportedEncodings.includes('cdr');
-        const clientPublishChanged = canClientPublish !== this.clientPublishReady;
-        this.clientPublishReady = canClientPublish;
-        if (!this.opened) {
-          this.session = session;
-          this.opened = true;
-          this.events.opened(this.socket.protocol, session);
-          if (this.channels.size > 0) this.events.catalog([...this.channels.values()]);
-          this.sync();
-        } else if (clientPublishChanged) {
-          this.events.clientPublishChanged?.(this.socket.protocol);
-        }
+        this.clientPublishReady = hasClientPublish && Array.isArray(data.supportedEncodings) &&
+          data.supportedEncodings.includes('cdr');
+        if (this.opened) return;
+        this.session = session;
+        this.opened = true;
+        this.events.opened(this.socket.protocol, session);
+        if (this.channels.size > 0) this.events.catalog([...this.channels.values()]);
+        this.sync();
         break;
       }
       case 'advertise':

@@ -387,54 +387,41 @@ export interface TeleopActionCapability {
   unavailableReason?: string;
 }
 
+/** Capability declaration published by the robot adapter on `<ns>/teleop/capabilities`. */
 export interface TeleopCapabilities {
   v: 1;
-  robotId: string;
+  robotName?: string;
   adapterId: string;
   chassisType: 'differential' | 'omnidirectional';
   supportsStrafe: boolean;
   commandTimeoutSec: number;
-  leaseTimeoutSec: number;
-  latchMaxDurationSec: number;
-  allowRemoteForceTakeover: boolean;
   speedCaps: { defaultLimits: TeleopSpeedLimits; hardMax: TeleopSpeedLimits };
   actions: Partial<Record<TeleopExtensionAction, TeleopActionCapability>>;
 }
 
+/** Result of one action request, reported back in the adapter state. */
 export interface TeleopAck {
   reqId: string;
-  leaseEpoch: number;
   action: string;
-  phase: 'accepted' | 'dispatched' | 'succeeded' | 'failed';
+  ok: boolean;
   code: number;
   message: string;
   atMs: number;
 }
 
-export type TeleopEstopSource = 'LOCAL_ROS_ESTOP' | 'WEB_SOFT_ESTOP' | 'DAMP_LATCH';
+export type TeleopEstopSource = 'LOCAL_ROS_ESTOP' | 'WEB_ESTOP' | 'DAMP_LATCH';
 
+/** Control status published by the robot adapter on `<ns>/teleop/state`. */
 export interface TeleopAdapterState {
   v: 1;
-  stampMs: number;
   adapterOnline: boolean;
   controlOwner: 'idle' | 'nav' | 'teleop' | 'estop' | 'relocalize_hold';
-  leaseEpoch: number;
-  minMotionEpoch: number;
-  holderTag: string | null;
-  leaseRemainingMs: number;
-  latchRemainingMs: number;
   relocalizeHoldActive: boolean;
   navPreempted: boolean;
   staticNavPreempted?: boolean;
-  estop: {
-    latched: boolean;
-    epoch: number;
-    sources: readonly TeleopEstopSource[];
-    stopRpcConfirmed: boolean;
-    measuredStopped: boolean;
-  };
+  estopLatched: boolean;
+  estopSources: readonly TeleopEstopSource[];
   effectiveCaps: TeleopSpeedLimits;
-  requestedCmdVel: Twist2D;
   robotState: {
     fresh: boolean;
     fsmId: number | null;
@@ -442,17 +429,15 @@ export interface TeleopAdapterState {
     speedLevel: number | null;
     autoRecovery: boolean | null;
     processState: string;
-    bodyHeight: { status: 'requested' | 'measured' | 'unknown'; requested: number | null; measured: number | null };
   };
-  acks: readonly TeleopAck[];
+  lastAck: TeleopAck | null;
 }
 
 export interface TeleopSnapshot {
-  operatorConnection: 'disconnected' | 'connecting' | 'connected' | 'unavailable';
-  canAcquire: boolean;
+  /** The gateway is connected, accepts client publishing and has delivered the capabilities. */
+  available: boolean;
   capabilities: TeleopCapabilities | null;
   state: TeleopAdapterState | null;
-  lease: 'none' | 'acquiring' | 'held';
   motionReady: boolean;
   message: string;
 }
@@ -460,11 +445,9 @@ export interface TeleopSnapshot {
 export interface RobotTeleopContract {
   getSnapshot(): TeleopSnapshot;
   subscribe(notify: () => void): () => void;
-  connectOperator(): void;
-  acquire(): void;
-  release(): void;
-  stop(scope: 'session' | 'global'): void;
-  sendVelocity(twist: Twist2D, newSegment: boolean): 'sent' | 'backpressure' | 'blocked';
+  /** Clear the active direction and stop the robot. */
+  stop(): void;
+  sendVelocity(twist: Twist2D): 'sent' | 'backpressure' | 'blocked';
   dispatchAction(action: TeleopExtensionAction, params?: TeleopActionParams): Promise<TeleopAck>;
   resetEstop(): Promise<TeleopAck>;
   engageEstop(): void;
