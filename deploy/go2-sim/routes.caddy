@@ -6,7 +6,7 @@
 	header Origin {args[0]}
 	header Upgrade websocket
 }
-reverse_proxy @go2_sim_ws 127.0.0.1:8766 {
+reverse_proxy @go2_sim_ws 127.0.0.1:8771 {
 	header_up -Authorization
 	header_up -Cookie
 	rewrite /

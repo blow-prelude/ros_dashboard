@@ -2,7 +2,7 @@
 # Arguments: external path prefix, exact site Origin, and loopback upstream.
 handle {args[0]}/* {
 	route {
-		@not_map_operator expression `{http.auth.user.id} != "{$MAP_SAVE_OPERATOR_USER}" || {http.auth.user.id} == ""`
+		@not_map_operator expression `{http.auth.user.id} != "{$MAP_SAVE_OPERATOR_USER:}" || {http.auth.user.id} == "" || "{$MAP_SAVE_TOKEN:}" == ""`
 		respond @not_map_operator 403
 
 		@map_save_read {
@@ -14,7 +14,7 @@ handle {args[0]}/* {
 			reverse_proxy {args[2]} {
 				header_up -Authorization
 				header_up -Cookie
-				header_up X-Map-Save-Token {$MAP_SAVE_TOKEN}
+				header_up X-Map-Save-Token "{$MAP_SAVE_TOKEN:}"
 			}
 		}
 
@@ -32,7 +32,7 @@ handle {args[0]}/* {
 			reverse_proxy {args[2]} {
 				header_up -Authorization
 				header_up -Cookie
-				header_up X-Map-Save-Token {$MAP_SAVE_TOKEN}
+				header_up X-Map-Save-Token "{$MAP_SAVE_TOKEN:}"
 			}
 		}
 

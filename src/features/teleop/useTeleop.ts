@@ -1,200 +1,271 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useUiStore } from '@/app/uiStore';
-import type { TeleopActionId } from '@/data/contracts';
+import { TELEOP_GATEWAY_CONFIG } from '@/config/teleopGatewayConfig';
+import type {
+  RobotTeleopContract, TeleopAck, TeleopActionId, TeleopActionParams, TeleopExtensionAction,
+} from '@/data/contracts';
 import { useDataSource } from '@/data/useDataSource';
-import { useDeviceStatus } from '@/features/connection/useDeviceStatus';
-import { computeTeleopTwist, TELEOP_ACTION_SPECS } from '@/features/teleop/teleopConfig';
+import { computeTeleopTwist, effectiveTeleopLimits, TELEOP_ACTION_SPECS } from './teleopConfig';
 
-function isEditableElement(target: EventTarget | null): boolean {
+interface ExtensionRequest {
+  action: TeleopExtensionAction;
+  params?: TeleopActionParams;
+  confirmation?: { title: string; description: string };
+}
+
+interface MotionSegment {
+  action: TeleopActionId;
+  deadlineMs: number;
+  firstFrame: boolean;
+}
+
+function isEditable(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  return (
-    tag === 'INPUT' ||
-    tag === 'TEXTAREA' ||
-    tag === 'SELECT' ||
-    target.isContentEditable
-  );
+  if (target instanceof HTMLInputElement) return !['button', 'checkbox', 'radio', 'range', 'submit'].includes(target.type);
+  const editable = target.closest('[contenteditable]');
+  return target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement ||
+    (editable !== null && editable.getAttribute('contenteditable') !== 'false');
 }
 
-export interface UseTeleopReturn {
-  pressedActions: ReadonlySet<TeleopActionId>;
-  filteredStrafeActive: boolean;
-  pressVirtualAction: (action: TeleopActionId) => void;
-  releaseVirtualAction: (action: TeleopActionId) => void;
-  stopAll: (disableSwitch?: boolean) => void;
+export function useTeleopSnapshot(control: RobotTeleopContract | undefined) {
+  const subscribe = useCallback((notify: () => void) => control?.subscribe(notify) ?? (() => undefined), [control]);
+  const readSnapshot = useCallback(() => control?.getSnapshot() ?? null, [control]);
+  return useSyncExternalStore(subscribe, readSnapshot);
 }
 
-/**
- * Manages keyboard + virtual button teleop with deterministic safety zeroing and
- * differential-drive strafe filtering.
- */
-export function useTeleop(): UseTeleopReturn {
-  const source = useDataSource();
-  const { status, device } = useDeviceStatus();
-  const teleopEnabled = useUiStore((s) => s.teleopEnabled);
-  const teleopSettings = useUiStore((s) => s.teleopSettings);
-  const connectionModalOpen = useUiStore((s) => s.connectionModalOpen);
-  const teleopSettingsModalOpen = useUiStore((s) => s.teleopSettingsModalOpen);
-  const setTeleopEnabled = useUiStore((s) => s.setTeleopEnabled);
+export function useTeleop() {
+  const control = useDataSource().teleop;
+  const snapshot = useTeleopSnapshot(control);
+  const requested = useUiStore((state) => state.teleopEnabled);
+  const [activeAction, setActiveAction] = useState<TeleopActionId | null>(null);
+  const [notice, setNotice] = useState('');
+  const [confirmation, setConfirmation] = useState<ExtensionRequest | null>(null);
+  const [actionPending, setActionPending] = useState(false);
+  const segmentRef = useRef<MotionSegment | null>(null);
+  const heartbeatRef = useRef<ReturnType<typeof setInterval>>();
+  const confirmationRef = useRef<ExtensionRequest | null>(null);
+  const actionPendingRef = useRef(false);
+  const actionVersionRef = useRef(0);
 
-  const pressedRef = useRef<Set<TeleopActionId>>(new Set());
-  const [pressedActions, setPressedActions] = useState<ReadonlySet<TeleopActionId>>(() => new Set());
-  const [filteredStrafeActive, setFilteredStrafeActive] = useState(false);
+  const endHeartbeat = useCallback(() => {
+    segmentRef.current = null;
+    clearInterval(heartbeatRef.current);
+    heartbeatRef.current = undefined;
+  }, []);
 
-  const anyModalOpen = connectionModalOpen || teleopSettingsModalOpen;
-  const capabilities = status === 'connected' ? device?.capabilities ?? null : null;
+  const clearDirection = useCallback(() => {
+    endHeartbeat();
+    setActiveAction(null);
+  }, [endHeartbeat]);
 
-  const syncTwist = useCallback(() => {
-    if (!teleopEnabled || anyModalOpen || status !== 'connected' || !capabilities) {
-      source.demoControls.setTwist({ vx: 0, vy: 0, wz: 0 });
-      setFilteredStrafeActive(false);
+  const stop = useCallback((scope: 'session' | 'global') => {
+    clearDirection();
+    control?.stop(scope);
+  }, [clearDirection, control]);
+
+  const cancelConfirmation = useCallback(() => {
+    confirmationRef.current = null;
+    setConfirmation(null);
+  }, []);
+
+  const disable = useCallback(() => useUiStore.getState().setTeleopEnabled(false), []);
+
+  const enable = () => {
+    if (!control?.getSnapshot().canAcquire) return;
+    setNotice('');
+    useUiStore.getState().setTeleopEnabled(true);
+    control.acquire();
+    if (control.getSnapshot().lease === 'none') disable();
+  };
+
+  const tick = useCallback(() => {
+    const segment = segmentRef.current;
+    const current = control?.getSnapshot();
+    if (!segment || !control || !current) return;
+
+    if (performance.now() >= segment.deadlineMs) {
+      stop('session');
+      setNotice('已达单次持续上限，已自动停车');
       return;
     }
-    const { twist, filteredStrafe } = computeTeleopTwist(
-      pressedRef.current,
-      teleopSettings.limits,
-      capabilities,
-    );
-    setFilteredStrafeActive(filteredStrafe);
-    source.demoControls.setTwist(twist);
-  }, [anyModalOpen, capabilities, source, status, teleopEnabled, teleopSettings.limits]);
 
-  const stopAll = useCallback(
-    (disableSwitch = false) => {
-      pressedRef.current.clear();
-      setPressedActions(new Set());
-      setFilteredStrafeActive(false);
-      source.demoControls.setTwist({ vx: 0, vy: 0, wz: 0 });
-      if (disableSwitch) {
-        setTeleopEnabled(false);
-      }
-    },
-    [setTeleopEnabled, source],
-  );
-
-  useEffect(() => useUiStore.subscribe((next, previous) => {
-    if (previous.teleopEnabled && !next.teleopEnabled) stopAll();
-  }), [stopAll]);
-
-  // Immediately zero whenever disabled, disconnected, modal opens, or device switches
-  useEffect(() => {
-    if (!teleopEnabled || anyModalOpen || status !== 'connected') {
-      pressedRef.current.clear();
-      setPressedActions(new Set());
-      setFilteredStrafeActive(false);
-      source.demoControls.setTwist({ vx: 0, vy: 0, wz: 0 });
-      if (status !== 'connected' && teleopEnabled) {
-        setTeleopEnabled(false);
-      }
+    const { capabilities, state } = current;
+    const ui = useUiStore.getState();
+    if (!ui.teleopEnabled || !current.motionReady || !capabilities || !state) {
+      stop('session');
       return;
     }
-    syncTwist();
-  }, [teleopEnabled, anyModalOpen, status, device?.id, setTeleopEnabled, source, syncTwist]);
+    const limits = effectiveTeleopLimits(ui.teleopSettings.limits, capabilities, state.effectiveCaps);
+    const result = control.sendVelocity(computeTeleopTwist(segment.action, limits), segment.firstFrame);
+    if (result === 'sent') segment.firstFrame = false;
+    if (result === 'blocked' && segmentRef.current === segment) stop('session');
+  }, [control, stop]);
 
-  // Global keyboard & window safety listeners
-  useEffect(() => {
-    const keyToAction = new Map<string, TeleopActionId>();
-    for (const spec of TELEOP_ACTION_SPECS) {
-      keyToAction.set(teleopSettings.keyMap[spec.id].toLowerCase(), spec.id);
+  const activate = useCallback((action: TeleopActionId) => {
+    const current = control?.getSnapshot();
+    if (!current || current.operatorConnection !== 'connected') return;
+    if (action === 'stop') {
+      cancelConfirmation();
+      stop('global');
+      return;
     }
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (!teleopEnabled || anyModalOpen || status !== 'connected') return;
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const ui = useUiStore.getState();
+    if (!ui.teleopEnabled || ui.connectionModalOpen || ui.teleopSettingsModalOpen || ui.pipVideoExpandedModal ||
+        !current.motionReady || current.lease !== 'held' || !current.capabilities ||
+        confirmationRef.current || actionPendingRef.current) return;
+    if (!current.capabilities.supportsStrafe && (action === 'strafeLeft' || action === 'strafeRight')) {
+      stop('session');
+      setNotice('差速底盘已过滤平移指令');
+      return;
+    }
 
-      if (isEditableElement(e.target)) {
-        if (pressedRef.current.size > 0) {
-          stopAll(false);
-        }
-        return;
-      }
-
-      const action = keyToAction.get(e.key.toLowerCase());
-      if (!action) return;
-
-      e.preventDefault();
-      if (action === 'stop') {
-        stopAll(false);
-        return;
-      }
-
-      if (!pressedRef.current.has(action)) {
-        pressedRef.current.add(action);
-        setPressedActions(new Set(pressedRef.current));
-        syncTwist();
-      }
+    endHeartbeat();
+    const segment: MotionSegment = {
+      action,
+      deadlineMs: performance.now() + current.capabilities.latchMaxDurationSec * 1_000,
+      firstFrame: true,
     };
+    segmentRef.current = segment;
+    setActiveAction(action);
+    setNotice('');
+    tick();
+    if (segmentRef.current === segment) heartbeatRef.current = setInterval(tick, TELEOP_GATEWAY_CONFIG.heartbeatMs);
+  }, [cancelConfirmation, control, endHeartbeat, stop, tick]);
 
-    const handleKeyUp = (e: KeyboardEvent) => {
-      const action = keyToAction.get(e.key.toLowerCase());
-      if (!action) return;
-      if (pressedRef.current.delete(action)) {
-        setPressedActions(new Set(pressedRef.current));
-        syncTwist();
+  useEffect(() => {
+    if (!control) return;
+    const unsubscribeUi = useUiStore.subscribe((next, previous) => {
+      if (previous.teleopEnabled && !next.teleopEnabled) {
+        clearDirection();
+        cancelConfirmation();
+        if (control.getSnapshot().lease !== 'none') control.release();
       }
+    });
+    let previousLease = control.getSnapshot().lease;
+    const unsubscribeControl = control.subscribe(() => {
+      const current = control.getSnapshot();
+      const lostLease = previousLease !== 'none' && current.lease === 'none';
+      previousLease = current.lease;
+      if (lostLease) disable();
+      if (segmentRef.current && !current.motionReady) stop('session');
+      if (current.operatorConnection !== 'connected') cancelConfirmation();
+    });
+    const onKeyDown = (event: KeyboardEvent) => {
+      const ui = useUiStore.getState();
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.ctrlKey || event.metaKey ||
+          event.altKey || isEditable(event.target) || ui.connectionModalOpen ||
+          ui.teleopSettingsModalOpen || ui.pipVideoExpandedModal) return;
+
+      const key = event.key.toLowerCase();
+      const shortcut = key === 'escape' || key === ' ';
+      // Preserve native Space activation in dialogs and default Escape when the panel is idle.
+      if (key === ' ' && confirmationRef.current) return;
+      const operating = ui.teleopEnabled || confirmationRef.current !== null;
+      if (shortcut && !operating) return;
+      const action = shortcut ? 'stop' : TELEOP_ACTION_SPECS.find(({ id }) => ui.teleopSettings.keyMap[id] === key)?.id;
+      if (!action || (action !== 'stop' && !operating) || control.getSnapshot().operatorConnection !== 'connected') return;
+
+      event.preventDefault();
+      activate(action);
     };
+    const onBlur = () => { cancelConfirmation(); disable(); };
+    const onVisibilityChange = () => { if (document.hidden) onBlur(); };
+    const onFocusIn = (event: FocusEvent) => { if (isEditable(event.target)) onBlur(); };
 
-    const handleWindowBlur = () => {
-      stopAll(true);
-    };
-
-    const handleVisibilityChange = () => {
-      if (document.hidden) {
-        stopAll(true);
-      }
-    };
-
-    const handleFocusIn = (e: FocusEvent) => {
-      if (isEditableElement(e.target) && pressedRef.current.size > 0) {
-        stopAll(false);
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('keyup', handleKeyUp);
-    window.addEventListener('blur', handleWindowBlur);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    document.addEventListener('focusin', handleFocusIn);
-
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('pagehide', onBlur);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    document.addEventListener('focusin', onFocusIn);
     return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('keyup', handleKeyUp);
-      window.removeEventListener('blur', handleWindowBlur);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      document.removeEventListener('focusin', handleFocusIn);
-      source.demoControls.setTwist({ vx: 0, vy: 0, wz: 0 });
+      unsubscribeUi();
+      unsubscribeControl();
+      endHeartbeat();
+      if (useUiStore.getState().teleopEnabled) disable();
+      if (control.getSnapshot().lease !== 'none') control.release();
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('pagehide', onBlur);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      document.removeEventListener('focusin', onFocusIn);
     };
-  }, [anyModalOpen, source, status, stopAll, syncTwist, teleopEnabled, teleopSettings.keyMap]);
+  }, [activate, cancelConfirmation, clearDirection, control, disable, endHeartbeat, stop]);
 
-  const pressVirtualAction = useCallback(
-    (action: TeleopActionId) => {
-      if (!teleopEnabled || status !== 'connected') return;
-      if (action === 'stop') {
-        stopAll(false);
-        return;
+  const runAction = async (send: () => Promise<TeleopAck>) => {
+    const version = ++actionVersionRef.current;
+    actionPendingRef.current = true;
+    setActionPending(true);
+    setNotice('');
+    try {
+      const ack = await send();
+      if (version === actionVersionRef.current) setNotice(ack.message);
+    } catch (error) {
+      if (version === actionVersionRef.current) {
+        setNotice(error instanceof Error ? error.message : '未能收到动作回执');
       }
-      pressedRef.current.add(action);
-      setPressedActions(new Set(pressedRef.current));
-      syncTwist();
-    },
-    [status, stopAll, syncTwist, teleopEnabled],
-  );
+    } finally {
+      if (version === actionVersionRef.current) {
+        actionPendingRef.current = false;
+        setActionPending(false);
+      }
+    }
+  };
 
-  const releaseVirtualAction = useCallback(
-    (action: TeleopActionId) => {
-      if (pressedRef.current.delete(action)) {
-        setPressedActions(new Set(pressedRef.current));
-        syncTwist();
-      }
-    },
-    [syncTwist],
-  );
+  const dispatch = (request: ExtensionRequest) => {
+    const current = control?.getSnapshot();
+    if (!control || current?.operatorConnection !== 'connected' ||
+        (request.action !== 'damp' && current.lease !== 'held')) return;
+    void runAction(() => control.dispatchAction(request.action, request.params));
+  };
+
+  const requestExtension = (request: ExtensionRequest) => {
+    const current = control?.getSnapshot();
+    if (!control || current?.operatorConnection !== 'connected' ||
+        (actionPendingRef.current && request.action !== 'damp') || confirmationRef.current || (request.action !== 'damp' && current.lease !== 'held')) return;
+    if (current.lease === 'held') stop('session');
+    if (request.action !== 'damp' && control.getSnapshot().lease !== 'held') return;
+    if (request.confirmation) {
+      confirmationRef.current = request;
+      setConfirmation(request);
+    } else {
+      dispatch(request);
+    }
+  };
+
+  const confirm = () => {
+    const request = confirmationRef.current;
+    if (!request) return;
+    cancelConfirmation();
+    dispatch(request);
+  };
+
+  const engageEstop = () => {
+    clearDirection();
+    cancelConfirmation();
+    control?.engageEstop();
+  };
+
+  const resetEstop = () => {
+    if (control && !actionPendingRef.current) void runAction(() => control.resetEstop());
+  };
 
   return {
-    pressedActions,
-    filteredStrafeActive,
-    pressVirtualAction,
-    releaseVirtualAction,
-    stopAll,
+    snapshot,
+    enabled: requested && snapshot?.lease === 'held',
+    acquiring: requested && snapshot?.lease === 'acquiring',
+    activeAction,
+    notice,
+    confirmation,
+    actionPending,
+    enable,
+    disable,
+    activate,
+    connectOperator: () => control?.connectOperator(),
+    requestExtension,
+    cancelConfirmation,
+    confirm,
+    engageEstop,
+    resetEstop,
   };
 }

@@ -41,7 +41,7 @@ npm run preview -- --host 127.0.0.1
 
 ### 公共准备
 
-以下步骤假定 Caddy 和浏览器运行在同一台控制台电脑，机器狗运行已构建的 ROS 2 Humble 导航工作区并已安装 Foxglove Bridge 和 Cyclone DDS（`ros-humble-rmw-cyclonedds-cpp`）。控制台需要 Node.js 20 或以上及 Caddy 2.8 或以上。示例中的 SSH 目标和狗端目录按现场修改。
+以下步骤假定 Caddy 和浏览器运行在同一台控制台电脑，机器狗运行已构建的 ROS 2 Humble 导航工作区并已安装 Foxglove Bridge 和 Cyclone DDS（`ros-humble-rmw-cyclonedds-cpp`）。控制台需要 Node.js 20 或以上及 Caddy 2.10 或以上。示例中的 SSH 目标和狗端目录按现场修改。
 
 1. **控制台终端，复制部署文件。** 在本项目根目录执行。SSH 需可免交互登录，且已核对主机密钥。后续在控制台新开终端时，复用这两个环境变量。
 
@@ -63,6 +63,7 @@ npm run preview -- --host 127.0.0.1
    export ROS_DOMAIN_ID=28
    export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
    ros2 run foxglove_bridge foxglove_bridge --ros-args \
+     -r __node:=a2w_readonly_bridge \
      --params-file deploy/a2w/foxglove-readonly.yaml
    ```
 
@@ -87,6 +88,8 @@ npm run preview -- --host 127.0.0.1
    ```
 
    首次访问时，把该 Caddy 实例数据目录下的 `pki/authorities/local/root.crt` 加入浏览器信任。用 `caddy environ` 查看 `caddy.AppDataDir`。然后打开 [https://localhost:8443/](https://localhost:8443/)，使用 `viewer` 和刚设置的密码登录。跨电脑查看时，用浏览器能解析的控制台主机名替换 `A2W_SITE`，并用相同的主机名和端口访问。真机预设通过这个网关接入 ROS 与地图。 [Caddy 本地 HTTPS](https://caddyserver.com/docs/automatic-https#local-https)
+
+遥控和网页导航目标通过独立的操作员账号、控制 Bridge 和 SSH 隧道接入。 [启用操作员控制](docs/a2w-live-deploy.md#九启用操作员控制)
 
 ### 查看实时建图
 

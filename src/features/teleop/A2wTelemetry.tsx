@@ -30,7 +30,7 @@ export function A2wTelemetry() {
   const pose = mapPose.status === 'ok' ? mapPose.pose : mapPose.fallbackPose;
   const twist = 'twist' in velocity ? velocity.twist : null;
   return (
-    <div className="wb-panel-body">
+    <div className="wb-telemetry">
       <section aria-label="地图位姿">
         <div className="wb-kv-row">
           <span className="wb-panel-title">地图位姿</span>
@@ -56,7 +56,6 @@ export function A2wTelemetry() {
             secondary={twist ? `${degrees(twist.wz).toFixed(1)} °/s` : undefined} />
         </div>
       </section>
-      <p className="wb-hint">运动控制由机器人导航栈或物理遥控器执行。</p>
     </div>
   );
 }

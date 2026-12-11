@@ -80,7 +80,7 @@ export const DEMO_DEVICE_CATALOG: readonly DeviceProfile[] = [
     chassisLabel: '全向底盘 (Mecanum)',
     domainId: NETWORK_VALIDATION.domainId.defaultValue,
     agentReady: true,
-    description: '全向移动机器人 · 支持 J / L 左右平移 · Domain 0',
+    description: '全向移动机器人 · 支持 N / , 左右平移 · Domain 0',
     capabilities: {
       canTeleop: true,
       supportsStrafe: true,

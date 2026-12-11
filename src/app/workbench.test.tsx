@@ -23,6 +23,7 @@ describe('Workbench Phase 1 integration', () => {
       connectionModalOpen: false,
       teleopSettingsModalOpen: false,
       teleopEnabled: false,
+      teleopKeyUpgradePending: false,
       teleopSettings: {
         keyMap: { ...DEFAULT_TELEOP_SETTINGS.keyMap },
         limits: { ...DEFAULT_TELEOP_SETTINGS.limits },
@@ -46,7 +47,7 @@ describe('Workbench Phase 1 integration', () => {
     expect(useUiStore.getState().teleopEnabled).toBe(false);
     await user.click(screen.getByRole('button', { name: '展开键盘遥控栏' }));
     expect(screen.getByRole('switch', { name: '启用键盘遥控总开关' })).not.toBeChecked();
-    source.dispose();
+    act(() => source.dispose());
   });
 
   it('queries SCAN once when selected and refreshes only on request', async () => {
@@ -68,7 +69,7 @@ describe('Workbench Phase 1 integration', () => {
     expect(queryParameters).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole('button', { name: '刷新 SCAN Planner 参数' }));
     expect(queryParameters).toHaveBeenCalledTimes(2);
-    source.dispose();
+    act(() => source.dispose());
   });
 
   it('shows the A2W global path as pending after receiving an empty path message', () => {
@@ -79,7 +80,7 @@ describe('Workbench Phase 1 integration', () => {
     useUiStore.getState().setPresetId('a2w_navigation');
     render(<App dataSource={source} />);
     expect(screen.getByText(/全局路径 等待数据/)).toBeInTheDocument();
-    source.dispose();
+    act(() => source.dispose());
   });
 
   it('drops a planner response that arrives after the gateway disconnects', async () => {
@@ -99,7 +100,7 @@ describe('Workbench Phase 1 integration', () => {
     }));
     expect(useUiStore.getState().plannerInspector.scan.result).toBeNull();
     expect(screen.queryByText('0.22')).not.toBeInTheDocument();
-    source.dispose();
+    act(() => source.dispose());
   });
 
   it('stops teleop when switching laptop tabs or dismissing the narrow drawer', async () => {
@@ -125,8 +126,10 @@ describe('Workbench Phase 1 integration', () => {
     expect(source.getCurrentTwist().vx).toBeGreaterThan(0);
     await user.keyboard('{Escape}');
     expect(source.getCurrentTwist().vx).toBe(0);
+    expect(useUiStore.getState().teleopEnabled).toBe(true);
+    await user.click(screen.getByRole('button', { name: '收起键盘遥控栏' }));
     expect(useUiStore.getState().teleopEnabled).toBe(false);
-    source.dispose();
+    act(() => source.dispose());
   });
 
   it('shows unavailable save formats in the scene menu and separates PiP from image projection', async () => {
@@ -156,7 +159,7 @@ describe('Workbench Phase 1 integration', () => {
     const layersPanel = screen.getByRole('region', { name: '显示图层栏' });
     expect(within(layersPanel).getByText('图像(3D投影)')).toBeInTheDocument();
 
-    source.dispose();
+    act(() => source.dispose());
   });
 
   it('validates and remembers a manual Foxglove gateway while retaining demo discovery', async () => {
@@ -195,7 +198,7 @@ describe('Workbench Phase 1 integration', () => {
     expect(screen.getByLabelText('网关主机')).toHaveValue('warehouse.local');
     expect(screen.getByLabelText(/ROS Domain/)).toHaveValue(117);
 
-    source.dispose();
+    act(() => source.dispose());
   });
 
   it('opens gear TeleopSettingsModal, catches duplicate key conflicts, and saves valid custom bindings', async () => {
@@ -206,7 +209,7 @@ describe('Workbench Phase 1 integration', () => {
     await user.click(screen.getByRole('button', { name: '打开遥控键位与速度上限设置' }));
     const dialog = screen.getByRole('dialog');
 
-    // Rebind "前进" to 'u' (conflicts with "左转")
+    // Rebind "前进" to 'u' (conflicts with "左前进")
     await user.click(within(dialog).getByRole('button', { name: /修改前进快捷键/ }));
     fireEvent.keyDown(window, { key: 'u' });
 
@@ -221,7 +224,7 @@ describe('Workbench Phase 1 integration', () => {
     await user.click(within(dialog).getByRole('button', { name: /保存设置/ }));
 
     expect(useUiStore.getState().teleopSettings.keyMap.forward).toBe('w');
-    source.dispose();
+    act(() => source.dispose());
   });
 
   it('isolates A2W presets and forwards demand for visible live topics only', async () => {
@@ -251,7 +254,7 @@ describe('Workbench Phase 1 integration', () => {
 
     await user.selectOptions(presets, 'default');
     expect(screen.getByLabelText('切换图层 点云 显隐')).toBeChecked();
-    source.dispose();
+    act(() => source.dispose());
   });
 
   it('offers the Go2 gateway and restores its own topic and fixed-frame preferences', async () => {
@@ -274,7 +277,7 @@ describe('Workbench Phase 1 integration', () => {
 
     await user.click(screen.getByRole('button', { name: /连接管理/ }));
     expect(screen.getByRole('button', { name: /连接 Go2 \/ Go2w 仿真网关/ })).toBeInTheDocument();
-    source.dispose();
+    act(() => source.dispose());
   });
 
   it('labels the Go2 gateway as a simulation and summarizes its actual active topic', () => {
@@ -295,7 +298,7 @@ describe('Workbench Phase 1 integration', () => {
     expect(within(inspector).getByText(/\/fastlio2\/world_cloud \(9.6 Hz\)/)).toBeInTheDocument();
     expect(within(inspector).queryByText(/活跃示例/)).toBeNull();
     expect(screen.getByRole('contentinfo')).toHaveTextContent('仿真 · 只读');
-    source.dispose();
+    act(() => source.dispose());
   });
 
   it('expands TopicInspector and displays standard ROS 2 nav_msgs/msg/Odometry JSON', async () => {
@@ -316,6 +319,6 @@ describe('Workbench Phase 1 integration', () => {
     });
     expect(source.getCurrentPose().x).toBeCloseTo(4.2, 2);
 
-    source.dispose();
+    act(() => source.dispose());
   });
 });

@@ -205,17 +205,22 @@ const goalChannels: FoxgloveChannel[] = [
 
 function a2wGoalReplay() {
   const socket = new ReplaySocket();
-  const source = new LiveRobotDataSource({ socketFactory: () => socket });
+  const observer = new ReplaySocket();
+  const source = new LiveRobotDataSource({
+    socketFactory: (url) => new URL(url).pathname === '/api/a2w/control-ws' ? socket : observer,
+  });
   function frame(channelId: number) {
-    const subscription = socket.subscriptions().reverse().find(({ channelId: id }) => id === channelId);
+    const subscription = observer.subscriptions().reverse().find(({ channelId: id }) => id === channelId);
     if (!subscription) throw new Error(`No subscription for channel ${channelId}`);
     return new RosFrame(subscription.id);
   }
   return {
-    source, socket,
+    source, socket, observer,
     open(localizerMode = false) {
       source.connect('unitree-a2w');
-      socket.announce(localizerMode ? [...goalChannels, alignmentChannel] : goalChannels, goalGateway);
+      observer.announce(localizerMode ? [...goalChannels, alignmentChannel] : goalChannels);
+      source.teleop?.connectOperator();
+      socket.announce([], goalGateway);
     },
     alignment(seconds: number, state = 4, generation = 1n, sequence = 1n) {
       const message = frame(alignmentChannel.id);
@@ -223,24 +228,24 @@ function a2wGoalReplay() {
       message.u64(generation); message.u64(1n); message.u64(sequence); message.u8(state);
       message.stamp(seconds); message.stamp(0); message.stamp(8); message.stamp(8);
       message.header('camera_init', seconds); message.string('map'); message.pose(0, 0, 0);
-      socket.server(message.done(30_000_000_000n));
+      observer.server(message.done(30_000_000_000n));
     },
     tf(parent: string, child: string, timestampNs: bigint, isStatic = false) {
       const message = frame(isStatic ? 32 : 33);
       message.u32(1); message.header(parent, 3); message.string(child); message.pose(0, 0, 0);
-      socket.server(message.done(timestampNs));
+      observer.server(message.done(timestampNs));
     },
     serverTime(timestampNs: bigint) {
       const packet = new ArrayBuffer(9);
       const view = new DataView(packet);
       view.setUint8(0, 2);
       view.setBigUint64(1, timestampNs, true);
-      socket.server(packet);
+      observer.server(packet);
     },
     path(timestampNs: bigint) {
       const message = frame(34);
       message.header('map', 3); message.u32(0);
-      socket.server(message.done(timestampNs));
+      observer.server(message.done(timestampNs));
     },
   };
 }
@@ -250,7 +255,7 @@ it('publishes exactly one framed PointStamped from the A2W alignment clock and n
   const { source, socket, open, alignment } = a2wGoalReplay();
   try {
     open(true);
-    expect(source.getConnectionMessage()).toBe('A2W 网关（支持目标下发） · foxglove.sdk.v1');
+    expect(source.getConnectionMessage()).toBe('A2W 只读 · foxglove.sdk.v1');
     alignment(12.125);
     vi.advanceTimersByTime(250);
     expect(source.getGoalPublishAvailability()).toEqual({
@@ -400,10 +405,10 @@ it('can retry an A2W goal immediately after a failed wire send', () => {
 });
 
 it('keeps an older A2W gateway connected in read-only mode', () => {
-  const { source, socket } = a2wGoalReplay();
+  const { source, observer } = a2wGoalReplay();
   try {
     source.connect('unitree-a2w');
-    socket.announce();
+    observer.announce();
     expect(source.getStatus()).toBe('connected');
     expect(source.getConnectionMessage()).toContain('只读');
     expect(source.getGoalPublishAvailability()).toMatchObject({
@@ -415,31 +420,27 @@ it('keeps an older A2W gateway connected in read-only mode', () => {
   }
 });
 
-it('refreshes the A2W connection label when the gateway changes its publish capability', () => {
+it('keeps read-only observation available when operator access is denied', () => {
   const { source, socket, open } = a2wGoalReplay();
   try {
     open();
-    socket.server({ op: 'serverInfo', sessionId: 'one', capabilities: ['time'], supportedEncodings: ['cdr'] });
+    socket.onerror?.(new Event('error'));
     expect(source.getStatus()).toBe('connected');
     expect(source.getConnectionMessage()).toBe('A2W 只读 · foxglove.sdk.v1');
+    expect(source.teleop?.getSnapshot().operatorConnection).toBe('unavailable');
     expect(source.getGoalPublishAvailability().blockReason).toBe('unsupported_gateway');
-    socket.server({ op: 'serverInfo', sessionId: 'one', ...goalGateway });
-    expect(source.getConnectionMessage()).toBe('A2W 网关（支持目标下发） · foxglove.sdk.v1');
-    expect(source.getGoalPublishAvailability().gatewaySupported).toBe(true);
   } finally {
     source.dispose();
   }
 });
 
-it.each(['go2_sim', 'generic'] as const)('rejects a publishing gateway for the %s profile', (profile) => {
-  const socket = new ReplaySocket();
-  const source = new LiveRobotDataSource({ profile, url: 'ws://localhost/ros', socketFactory: () => socket });
+it('rejects a write-enabled bridge on the A2W viewer endpoint', () => {
+  const { source, observer } = a2wGoalReplay();
   try {
-    expect(source.connect(source.listDevices()[0].id)).toBe(true);
-    socket.announce([], goalGateway);
+    source.connect('unitree-a2w');
+    observer.announce([], goalGateway);
     expect(source.getStatus()).toBe('disconnected');
-    expect(source.getConnectionMessage()).toContain('只读');
-    expect(source.publishNavGoal(goal)).toMatchObject({ ok: false, blockReason: 'unsupported_gateway' });
+    expect(observer.published).toEqual([]);
   } finally {
     source.dispose();
   }

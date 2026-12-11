@@ -4,7 +4,8 @@ import { Check, RotateCcw, Settings, Shield, X } from 'lucide-react';
 import { useUiStore } from '@/app/uiStore';
 import { TELEOP_LIMIT_BOUNDS } from '@/config/workbenchConfig';
 import type { TeleopActionId, TeleopKeyMap, TeleopSpeedLimits } from '@/data/contracts';
-import { useDeviceStatus } from '@/features/connection/useDeviceStatus';
+import { useDataSource } from '@/data/useDataSource';
+import { useTeleopSnapshot } from './useTeleop';
 import {
   clampTeleopLimits,
   DEFAULT_TELEOP_KEY_MAP,
@@ -19,7 +20,9 @@ export function TeleopSettingsModal() {
   const setOpen = useUiStore((s) => s.setTeleopSettingsModalOpen);
   const storedSettings = useUiStore((s) => s.teleopSettings);
   const saveTeleopSettings = useUiStore((s) => s.saveTeleopSettings);
-  const { device } = useDeviceStatus();
+  const source = useDataSource();
+  const device = source.getActiveDevice();
+  const capabilities = useTeleopSnapshot(open ? source.teleop : undefined)?.capabilities;
 
   const [draftKeyMap, setDraftKeyMap] = useState<TeleopKeyMap>(storedSettings.keyMap);
   const [draftLimits, setDraftLimits] = useState<TeleopSpeedLimits>(storedSettings.limits);
@@ -61,7 +64,7 @@ export function TeleopSettingsModal() {
 
   const conflicts = useMemo(() => findConflictingActions(draftKeyMap), [draftKeyMap]);
   const hasConflicts = conflicts.length > 0;
-  const supportsStrafe = device?.capabilities.supportsStrafe ?? false;
+  const supportsStrafe = capabilities?.supportsStrafe ?? (source.mode === 'mock' ? device?.capabilities.supportsStrafe : undefined);
 
   const limitControls: Array<{
     key: keyof TeleopSpeedLimits;
@@ -75,23 +78,23 @@ export function TeleopSettingsModal() {
       label: '前后线速度上限 (max_vx)',
       bounds: TELEOP_LIMIT_BOUNDS.vx,
       muted: false,
-      hint: `演示范围 ${TELEOP_LIMIT_BOUNDS.vx.min.toFixed(2)} – ${TELEOP_LIMIT_BOUNDS.vx.max.toFixed(2)} ${TELEOP_LIMIT_BOUNDS.vx.unit}`,
+      hint: `设置范围 ${TELEOP_LIMIT_BOUNDS.vx.min.toFixed(2)} – ${TELEOP_LIMIT_BOUNDS.vx.max.toFixed(2)} ${TELEOP_LIMIT_BOUNDS.vx.unit}`,
     },
     {
       key: 'maxVy',
       label: '左右平移上限 (max_vy)',
       bounds: TELEOP_LIMIT_BOUNDS.vy,
-      muted: !supportsStrafe,
-      hint: supportsStrafe
-        ? `当前为全向底盘，范围 ${TELEOP_LIMIT_BOUNDS.vy.min.toFixed(2)} – ${TELEOP_LIMIT_BOUNDS.vy.max.toFixed(2)} ${TELEOP_LIMIT_BOUNDS.vy.unit}`
-        : '当前为差速底盘，运行时将强制过滤为 0',
+      muted: supportsStrafe === false,
+      hint: supportsStrafe === false
+        ? '当前为差速底盘，运行时将强制过滤为 0'
+        : `设置范围 ${TELEOP_LIMIT_BOUNDS.vy.min.toFixed(2)} – ${TELEOP_LIMIT_BOUNDS.vy.max.toFixed(2)} ${TELEOP_LIMIT_BOUNDS.vy.unit}`,
     },
     {
       key: 'maxWz',
       label: '旋转角速度上限 (max_ωz)',
       bounds: TELEOP_LIMIT_BOUNDS.wz,
       muted: false,
-      hint: `演示范围 ${TELEOP_LIMIT_BOUNDS.wz.min.toFixed(2)} – ${TELEOP_LIMIT_BOUNDS.wz.max.toFixed(2)} ${TELEOP_LIMIT_BOUNDS.wz.unit}`,
+      hint: `设置范围 ${TELEOP_LIMIT_BOUNDS.wz.min.toFixed(2)} – ${TELEOP_LIMIT_BOUNDS.wz.max.toFixed(2)} ${TELEOP_LIMIT_BOUNDS.wz.unit}`,
     },
   ];
 
@@ -121,7 +124,7 @@ export function TeleopSettingsModal() {
     >
       <Dialog.Portal>
         <Dialog.Overlay className="wb-modal-overlay" />
-        <Dialog.Content className="wb-modal-content">
+        <Dialog.Content className="wb-modal-content" aria-describedby="teleop-settings-desc">
           <div className="wb-modal-header">
             <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
               <Settings size={22} color="var(--color-accent)" />
@@ -146,7 +149,7 @@ export function TeleopSettingsModal() {
 
           <div className="wb-modal-body">
             <div className="wb-modal-cols">
-              {/* Left: 7-action keybindings */}
+              {/* Left: nine-key bindings */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -171,7 +174,7 @@ export function TeleopSettingsModal() {
                   {TELEOP_ACTION_SPECS.map((spec) => {
                     const isEditing = capturingAction === spec.id;
                     const isConflict = conflicts.includes(spec.id);
-                    const isFiltered = spec.requiresStrafe && !supportsStrafe;
+                    const isFiltered = spec.requiresStrafe && supportsStrafe === false;
                     return (
                       <div
                         key={spec.id}
@@ -286,7 +289,7 @@ export function TeleopSettingsModal() {
                     底盘过滤与硬件安全约束
                   </div>
                   <div className="wb-hint">• 差速底盘直接过滤左右平移控制指令，确保 vy 始终为 0</div>
-                  <div className="wb-hint">• 三期真机模式下，前端上限不能超过后端硬件安全上限</div>
+                  <div className="wb-hint">• 运行时按设备和当前档位进一步限制速度</div>
                   <div className="wb-hint">• 键位与限速保存在本地；遥控总开关刷新后始终默认关闭</div>
                 </div>
               </div>

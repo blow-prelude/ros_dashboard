@@ -61,6 +61,10 @@ function availabilityBadge(availability: GoalPublishAvailability): {
       return { label: '冷却中', tone: 'warning' };
     case 'missing_map_frame':
       return { label: '缺 map TF', tone: 'warning' };
+    case 'static_nav_preempted':
+      return { label: '需重启静态导航', tone: 'warning' };
+    case 'teleop_active':
+      return { label: '遥控或急停占用', tone: 'warning' };
     case 'unsupported_gateway':
       return { label: '仅只读', tone: 'danger' };
     default:
@@ -83,6 +87,11 @@ function A2wGoalCard({ connected }: { connected: boolean }) {
   const recordReceipt = useUiStore((s) => s.recordA2wGoalReceipt);
 
   const [cooldownTick, setCooldownTick] = useState(0);
+
+  const operatorStatus = useSyncExternalStore(
+    useCallback((notify) => source.teleop?.subscribe(notify) ?? (() => {}), [source]),
+    () => source.teleop?.getSnapshot().operatorConnection,
+  );
 
   const availabilityKey = useSyncExternalStore(
     useCallback((notify) => {
@@ -115,11 +124,12 @@ function A2wGoalCard({ connected }: { connected: boolean }) {
     return () => clearTimeout(timer);
   }, [availability.blockReason, availability.cooldownRemainingMs]);
 
+  const navInterrupted = availability.blockReason === 'teleop_active' || availability.blockReason === 'static_nav_preempted';
   useEffect(() => {
-    if (!availability.gatewaySupported && quickSend) {
+    if ((!availability.gatewaySupported || navInterrupted) && quickSend) {
       setQuickSend(false);
     }
-  }, [availability.gatewaySupported, quickSend, setQuickSend]);
+  }, [navInterrupted, availability.gatewaySupported, quickSend, setQuickSend]);
 
   const badge = availabilityBadge(availability);
 
@@ -176,6 +186,13 @@ function A2wGoalCard({ connected }: { connected: boolean }) {
         </span>
       </div>
 
+      {connected && operatorStatus && operatorStatus !== 'connected' && (
+        <button type="button" className="wb-btn wb-btn-sm" disabled={operatorStatus === 'connecting'}
+          onClick={() => source.teleop?.connectOperator()}>
+          {operatorStatus === 'connecting' ? '正在连接控制网关' : '连接控制网关'}
+        </button>
+      )}
+
       <div className="wb-goal-mode-row" data-armed={quickSend}>
         <label htmlFor="a2w-goal-quick-send">点击即发送（单次直发）</label>
         <Switch.Root
@@ -183,7 +200,7 @@ function A2wGoalCard({ connected }: { connected: boolean }) {
           className="wb-switch"
           aria-label="点击即发送"
           checked={quickSend}
-          disabled={!connected || !availability.gatewaySupported}
+          disabled={!connected || !availability.gatewaySupported || navInterrupted}
           onCheckedChange={(checked) => setQuickSend(checked)}
         >
           <Switch.Thumb className="wb-switch-thumb" />

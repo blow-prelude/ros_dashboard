@@ -56,7 +56,7 @@ export function AppShell() {
   useEffect(() => {
     if (activeDrawer === 'none') return undefined;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
         setActiveDrawer('none');
       }
     };

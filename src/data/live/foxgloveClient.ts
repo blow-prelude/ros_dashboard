@@ -12,6 +12,7 @@ export interface FoxgloveSocket {
   binaryType: BinaryType;
   readonly protocol: string;
   readonly readyState?: number;
+  readonly bufferedAmount?: number;
   onopen: ((event: Event) => void) | null;
   onclose: ((event: CloseEvent) => void) | null;
   onerror: ((event: Event) => void) | null;
@@ -97,6 +98,10 @@ export class FoxgloveClient {
   setTopics(topics: readonly string[]) {
     this.desired = new Set(topics);
     this.sync();
+  }
+
+  getBufferedAmount(): number {
+    return this.socket?.bufferedAmount ?? 0;
   }
 
   canClientPublish(): boolean {

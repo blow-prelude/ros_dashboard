@@ -1,116 +1,37 @@
 import { TELEOP_LIMIT_BOUNDS } from '@/config/workbenchConfig';
 import type {
-  RobotCapabilities,
   TeleopActionId,
+  TeleopCapabilities,
   TeleopKeyMap,
   TeleopSettings,
   TeleopSpeedLimits,
   Twist2D,
 } from '@/data/contracts';
 
-export interface TeleopActionSpec {
-  id: TeleopActionId;
+interface TeleopActionSpec {
   label: string;
   shortArrow: string;
   commandDesc: string;
-  axis: 'vx' | 'vy' | 'wz' | 'stop';
-  sign: -1 | 0 | 1;
-  requiresStrafe: boolean;
+  direction: readonly [vx: number, vy: number, wz: number];
   defaultKey: string;
-  gridRow: 0 | 1 | 2;
-  gridCol: 0 | 1 | 2;
 }
 
-/**
- * Declarative registry for all 7 teleop actions (matches confirmed U/I/O/J/K/L/M layout).
- * TeleopPanel, TeleopSettingsModal, and useTeleop all read from this single source of truth.
- */
-export const TELEOP_ACTION_SPECS: readonly TeleopActionSpec[] = [
-  {
-    id: 'turnLeft',
-    label: '左转',
-    shortArrow: '↶',
-    commandDesc: '角速度 +ωz',
-    axis: 'wz',
-    sign: 1,
-    requiresStrafe: false,
-    defaultKey: 'u',
-    gridRow: 0,
-    gridCol: 0,
-  },
-  {
-    id: 'forward',
-    label: '前进',
-    shortArrow: '↑',
-    commandDesc: '线速度 +vx',
-    axis: 'vx',
-    sign: 1,
-    requiresStrafe: false,
-    defaultKey: 'i',
-    gridRow: 0,
-    gridCol: 1,
-  },
-  {
-    id: 'turnRight',
-    label: '右转',
-    shortArrow: '↷',
-    commandDesc: '角速度 -ωz',
-    axis: 'wz',
-    sign: -1,
-    requiresStrafe: false,
-    defaultKey: 'o',
-    gridRow: 0,
-    gridCol: 2,
-  },
-  {
-    id: 'strafeLeft',
-    label: '左平移',
-    shortArrow: '←',
-    commandDesc: '横向速度 +vy',
-    axis: 'vy',
-    sign: 1,
-    requiresStrafe: true,
-    defaultKey: 'j',
-    gridRow: 1,
-    gridCol: 0,
-  },
-  {
-    id: 'stop',
-    label: '停止',
-    shortArrow: '■',
-    commandDesc: '立即归零停车',
-    axis: 'stop',
-    sign: 0,
-    requiresStrafe: false,
-    defaultKey: 'k',
-    gridRow: 1,
-    gridCol: 1,
-  },
-  {
-    id: 'strafeRight',
-    label: '右平移',
-    shortArrow: '→',
-    commandDesc: '横向速度 -vy',
-    axis: 'vy',
-    sign: -1,
-    requiresStrafe: true,
-    defaultKey: 'l',
-    gridRow: 1,
-    gridCol: 2,
-  },
-  {
-    id: 'backward',
-    label: '后退',
-    shortArrow: '↓',
-    commandDesc: '线速度 -vx',
-    axis: 'vx',
-    sign: -1,
-    requiresStrafe: false,
-    defaultKey: 'm',
-    gridRow: 2,
-    gridCol: 1,
-  },
-];
+// Insertion order matches the visual and keyboard order of the nine-key pad.
+const TELEOP_ACTIONS = {
+  forwardLeft: { label: '左前进', shortArrow: '↖', commandDesc: '弧线前进 · +vx / +ωz', direction: [1, 0, 1], defaultKey: 'u' },
+  forward: { label: '前进', shortArrow: '↑', commandDesc: '线速度 +vx', direction: [1, 0, 0], defaultKey: 'i' },
+  forwardRight: { label: '右前进', shortArrow: '↗', commandDesc: '弧线前进 · +vx / −ωz', direction: [1, 0, -1], defaultKey: 'o' },
+  turnLeft: { label: '左转', shortArrow: '↶', commandDesc: '角速度 +ωz', direction: [0, 0, 1], defaultKey: 'j' },
+  stop: { label: '停止', shortArrow: '■', commandDesc: '立即归零停车', direction: [0, 0, 0], defaultKey: 'k' },
+  turnRight: { label: '右转', shortArrow: '↷', commandDesc: '角速度 −ωz', direction: [0, 0, -1], defaultKey: 'l' },
+  strafeLeft: { label: '左平移', shortArrow: '←', commandDesc: '横向速度 +vy', direction: [0, 1, 0], defaultKey: 'n' },
+  backward: { label: '后退', shortArrow: '↓', commandDesc: '线速度 −vx', direction: [-1, 0, 0], defaultKey: 'm' },
+  strafeRight: { label: '右平移', shortArrow: '→', commandDesc: '横向速度 −vy', direction: [0, -1, 0], defaultKey: ',' },
+} as const satisfies Record<TeleopActionId, TeleopActionSpec>;
+
+export const TELEOP_ACTION_SPECS = (Object.keys(TELEOP_ACTIONS) as TeleopActionId[]).map((id) => ({
+  ...TELEOP_ACTIONS[id], id, requiresStrafe: TELEOP_ACTIONS[id].direction[1] !== 0,
+}));
 
 export const DEFAULT_TELEOP_KEY_MAP: TeleopKeyMap = TELEOP_ACTION_SPECS.reduce(
   (acc, spec) => {
@@ -169,54 +90,24 @@ export function findConflictingActions(keyMap: TeleopKeyMap): TeleopActionId[] {
   return conflicts;
 }
 
-export interface ComputedTeleopResult {
-  twist: Twist2D;
-  filteredStrafe: boolean;
+export function effectiveTeleopLimits(
+  limits: TeleopSpeedLimits,
+  capabilities: TeleopCapabilities,
+  adapterLimits: TeleopSpeedLimits,
+): TeleopSpeedLimits {
+  const { hardMax } = capabilities.speedCaps;
+  return {
+    maxVx: Math.min(limits.maxVx, hardMax.maxVx, adapterLimits.maxVx),
+    maxVy: capabilities.supportsStrafe ? Math.min(limits.maxVy, hardMax.maxVy, adapterLimits.maxVy) : 0,
+    maxWz: Math.min(limits.maxWz, hardMax.maxWz, adapterLimits.maxWz),
+  };
 }
 
-/**
- * Translate currently held actions into a Twist2D command.
- * Enforces differential-drive strafe filtering and hardware safety caps from device capabilities.
- */
-export function computeTeleopTwist(
-  pressedActions: ReadonlySet<TeleopActionId>,
-  limits: TeleopSpeedLimits,
-  capabilities: RobotCapabilities | null,
-): ComputedTeleopResult {
-  if (!capabilities || !capabilities.canTeleop || pressedActions.has('stop')) {
-    return { twist: { vx: 0, vy: 0, wz: 0 }, filteredStrafe: false };
-  }
-
-  const effectiveMaxVx = Math.min(limits.maxVx, capabilities.hardMaxVx);
-  const effectiveMaxVy = capabilities.supportsStrafe
-    ? Math.min(limits.maxVy, capabilities.hardMaxVy)
-    : 0;
-  const effectiveMaxWz = Math.min(limits.maxWz, capabilities.hardMaxWz);
-
-  let vxDir = 0;
-  let vyDir = 0;
-  let wzDir = 0;
-  let filteredStrafe = false;
-
-  for (const spec of TELEOP_ACTION_SPECS) {
-    if (!pressedActions.has(spec.id)) continue;
-    if (spec.requiresStrafe && !capabilities.supportsStrafe) {
-      filteredStrafe = true;
-      continue;
-    }
-    if (spec.axis === 'vx') vxDir += spec.sign;
-    if (spec.axis === 'vy') vyDir += spec.sign;
-    if (spec.axis === 'wz') wzDir += spec.sign;
-  }
-
-  const clampDir = (d: number) => Math.max(-1, Math.min(1, d));
-
+export function computeTeleopTwist(action: TeleopActionId, limits: TeleopSpeedLimits): Twist2D {
+  const [x, y, z] = TELEOP_ACTIONS[action].direction;
   return {
-    twist: {
-      vx: Number((clampDir(vxDir) * effectiveMaxVx).toFixed(3)),
-      vy: Number((clampDir(vyDir) * effectiveMaxVy).toFixed(3)),
-      wz: Number((clampDir(wzDir) * effectiveMaxWz).toFixed(3)),
-    },
-    filteredStrafe,
+    vx: x === 0 ? 0 : x * limits.maxVx,
+    vy: y === 0 || limits.maxVy === 0 ? 0 : y * limits.maxVy,
+    wz: z === 0 ? 0 : z * limits.maxWz,
   };
 }

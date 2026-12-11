@@ -108,7 +108,9 @@ export type GoalPublishBlockReason =
   | 'waiting_alignment'
   | 'missing_map_frame'
   | 'waiting_clock'
-  | 'cooldown';
+  | 'cooldown'
+  | 'teleop_active'
+  | 'static_nav_preempted';
 
 export interface GoalPublishAvailability {
   ready: boolean;
@@ -346,6 +348,8 @@ export type LayerConfig =
   | ImageProjectionLayerConfig;
 
 export type TeleopActionId =
+  | 'forwardLeft'
+  | 'forwardRight'
   | 'turnLeft'
   | 'forward'
   | 'turnRight'
@@ -365,6 +369,105 @@ export interface TeleopSpeedLimits {
 export interface TeleopSettings {
   keyMap: TeleopKeyMap;
   limits: TeleopSpeedLimits;
+}
+
+export type TeleopExtensionAction =
+  | 'switch_gait' | 'speed_level' | 'lock_stand' | 'balance_stand' | 'stand_down'
+  | 'recovery_stand' | 'damp' | 'auto_recovery' | 'body_height' | 'handstand' | 'biped_stand';
+
+export type TeleopActionParams = Record<string, string | number | boolean>;
+
+export interface TeleopActionCapability {
+  supported: boolean;
+  values?: readonly (string | number)[];
+  min?: number;
+  max?: number;
+  step?: number;
+  payloadProtected?: boolean;
+  unavailableReason?: string;
+}
+
+export interface TeleopCapabilities {
+  v: 1;
+  robotId: string;
+  adapterId: string;
+  chassisType: 'differential' | 'omnidirectional';
+  supportsStrafe: boolean;
+  commandTimeoutSec: number;
+  leaseTimeoutSec: number;
+  latchMaxDurationSec: number;
+  allowRemoteForceTakeover: boolean;
+  speedCaps: { defaultLimits: TeleopSpeedLimits; hardMax: TeleopSpeedLimits };
+  actions: Partial<Record<TeleopExtensionAction, TeleopActionCapability>>;
+}
+
+export interface TeleopAck {
+  reqId: string;
+  leaseEpoch: number;
+  action: string;
+  phase: 'accepted' | 'dispatched' | 'succeeded' | 'failed';
+  code: number;
+  message: string;
+  atMs: number;
+}
+
+export type TeleopEstopSource = 'LOCAL_ROS_ESTOP' | 'WEB_SOFT_ESTOP' | 'DAMP_LATCH';
+
+export interface TeleopAdapterState {
+  v: 1;
+  stampMs: number;
+  adapterOnline: boolean;
+  controlOwner: 'idle' | 'nav' | 'teleop' | 'estop' | 'relocalize_hold';
+  leaseEpoch: number;
+  minMotionEpoch: number;
+  holderTag: string | null;
+  leaseRemainingMs: number;
+  latchRemainingMs: number;
+  relocalizeHoldActive: boolean;
+  navPreempted: boolean;
+  staticNavPreempted?: boolean;
+  estop: {
+    latched: boolean;
+    epoch: number;
+    sources: readonly TeleopEstopSource[];
+    stopRpcConfirmed: boolean;
+    measuredStopped: boolean;
+  };
+  effectiveCaps: TeleopSpeedLimits;
+  requestedCmdVel: Twist2D;
+  robotState: {
+    fresh: boolean;
+    fsmId: number | null;
+    fsmName: string | null;
+    speedLevel: number | null;
+    autoRecovery: boolean | null;
+    processState: string;
+    bodyHeight: { status: 'requested' | 'measured' | 'unknown'; requested: number | null; measured: number | null };
+  };
+  acks: readonly TeleopAck[];
+}
+
+export interface TeleopSnapshot {
+  operatorConnection: 'disconnected' | 'connecting' | 'connected' | 'unavailable';
+  canAcquire: boolean;
+  capabilities: TeleopCapabilities | null;
+  state: TeleopAdapterState | null;
+  lease: 'none' | 'acquiring' | 'held';
+  motionReady: boolean;
+  message: string;
+}
+
+export interface RobotTeleopContract {
+  getSnapshot(): TeleopSnapshot;
+  subscribe(notify: () => void): () => void;
+  connectOperator(): void;
+  acquire(): void;
+  release(): void;
+  stop(scope: 'session' | 'global'): void;
+  sendVelocity(twist: Twist2D, newSegment: boolean): 'sent' | 'backpressure' | 'blocked';
+  dispatchAction(action: TeleopExtensionAction, params?: TeleopActionParams): Promise<TeleopAck>;
+  resetEstop(): Promise<TeleopAck>;
+  engageEstop(): void;
 }
 
 export interface ManualConnectionDraft {
@@ -467,6 +570,7 @@ export class MapSaveHttpError extends Error {
 export interface RobotDataSource {
   readonly mode: DataMode;
   readonly liveProfile?: LiveProfileId;
+  readonly teleop?: RobotTeleopContract;
   listDevices(): readonly DeviceProfile[];
   connect(deviceId: string): boolean;
   disconnect(): void;
@@ -502,7 +606,7 @@ export interface RobotDataSource {
   subscribePose(cb: (pose: Pose2D, twist: Twist2D) => void): () => void;
   subscribeTopicMessage(topicName: string, cb: (payload: unknown) => void): () => void;
 
-  /** Demo-only control surface; kept separate from future Phase 3 live control contracts */
+  /** Local simulation helpers used by the map and demo adapter */
   demoControls: {
     setTwist(twist: Twist2D): void;
     applyInitialPose(pose: Pose2D): void;

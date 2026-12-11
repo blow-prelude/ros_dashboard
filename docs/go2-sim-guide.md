@@ -9,7 +9,7 @@ ROS Console 可以只读监看 `go2_sim_ws` 的 FAST-LIO2 建图。浏览器本�
 | 仿真 | Ubuntu 22.04、ROS 2 Humble、Gazebo Classic 11，以及已构建的 `go2_sim_ws`。PGO 模式还需要仿真项目配置的 GTSAM。 |
 | 仿真数据桥 | Humble 版本的 `foxglove_bridge`。用 `ros2 pkg prefix foxglove_bridge` 检查，缺少时安装 `ros-humble-foxglove-bridge` 或加载已安装的 ROS overlay。 |
 | 控制台 | Node.js 20 或更高版本。浏览器需要 WebGL，推荐开启硬件加速。 |
-| 网关 | 本机开发使用 Vite。局域网交付使用 Caddy 2.8 或更高版本。 |
+| 网关 | 本机开发使用 Vite。局域网交付使用 Caddy 2.10 或更高版本。 |
 
 以下命令在同一台电脑上运行仿真、Bridge 和 Vite。示例 ROS Domain 为 `117`，Gazebo Master 端口为 `11471`。已有仿真运行时，Bridge 使用该会话实际的 ROS Domain、RMW 和 DDS 发现设置。涉及新增仿真会话时，给它选用空闲的 Domain 与 Gazebo Master 端口。
 
@@ -47,7 +47,7 @@ ros2 run foxglove_bridge foxglove_bridge --ros-args \
   --params-file deploy/go2-sim/foxglove-readonly.yaml
 ```
 
-Bridge 默认监听 `127.0.0.1:8766`。该配置公布仿真 ROS 域的话题并保持只读。网页内置连接使用控制台同源的 `/api/go2-sim/ws`。若现场调整 `topic_whitelist`，网页能发现的话题随网关配置变化。
+Bridge 默认监听 `127.0.0.1:8771`。该配置公布仿真 ROS 域的话题并保持只读。网页内置连接使用控制台同源的 `/api/go2-sim/ws`。若现场调整 `topic_whitelist`，网页能发现的话题随网关配置变化。
 
 ### 在终端 C 启动控制台
 
@@ -129,7 +129,7 @@ caddy validate --config deploy/go2-sim/Caddyfile --adapter caddyfile
 caddy run --config deploy/go2-sim/Caddyfile --adapter caddyfile
 ```
 
-打开 [https://localhost:8444/](https://localhost:8444/) 并登录。使用内置 CA 时，将该 Caddy 实例产生的根证书加入浏览器信任。证书可在 `caddy environ` 显示的 `caddy.AppDataDir` 下找到，路径为 `pki/authorities/local/root.crt`。Bridge 绑定回环地址。当 Caddy 与仿真主机分开部署时，需在网关主机把上游转发到本机的 `127.0.0.1:8766`。
+打开 [https://localhost:8444/](https://localhost:8444/) 并登录。使用内置 CA 时，将该 Caddy 实例产生的根证书加入浏览器信任。证书可在 `caddy environ` 显示的 `caddy.AppDataDir` 下找到，路径为 `pki/authorities/local/root.crt`。Bridge 绑定回环地址。当 Caddy 与仿真主机分开部署时，需在网关主机把上游转发到本机的 `127.0.0.1:8771`。
 
 已经使用 A2W Caddy 站点时，可在该站点的鉴权 `route` 内、静态文件处理前引入 Go2 路由片段。此示例假定配置与仓库 `deploy/a2w/Caddyfile` 放在同级目录。
 
@@ -137,13 +137,13 @@ caddy run --config deploy/go2-sim/Caddyfile --adapter caddyfile
 import ../go2-sim/routes.caddy https://{$A2W_SITE}
 ```
 
-同一站点中，A2W 实时入口使用 `/api/a2w/ws` 和本机端口 `8765`。A2W 侧车地图继续使用 `/api/a2w/map`。Go2 使用 `/api/go2-sim/ws` 和 `8766`。在「连接管理」中切换活动会话。选择显示预设只会更新图层，重新打开页面后须显式连接。A2W 部署和地图导航操作见 [A2W 使用指南](a2w-live-deploy.md)。
+同一站点中，A2W 实时入口使用 `/api/a2w/ws` 和本机端口 `8765`，操作员入口使用 `/api/a2w/control-ws` 和 `8766`。Go2 使用 `/api/go2-sim/ws` 和 `8771`。旧部署须先把 Go2 的 Bridge、自定义代理和上游转发从 `8766` 迁移到 `8771`，再开启 A2W 操作员控制。在「连接管理」中切换活动会话。选择显示预设只会更新图层，重新打开页面后须显式连接。 [A2W 使用指南](a2w-live-deploy.md)
 
 ## 6. 故障排查
 
 | 现象 | 检查方法 |
 | --- | --- |
-| 未连接或握手超时 | 检查终端 B 中 Bridge 是否监听 `127.0.0.1:8766`，浏览器是否从 Vite 或 Caddy 站点进入。局域网检查主机名、证书和登录凭据。 |
+| 未连接或握手超时 | 检查终端 B 中 Bridge 是否监听 `127.0.0.1:8771`，浏览器是否从 Vite 或 Caddy 站点进入。局域网检查主机名、证书和登录凭据。 |
 | 已连接，图层仍显示「等待仿真数据」 | 在与仿真同环境的终端执行 `ros2 topic list -t`。核对 `ROS_DOMAIN_ID`、RMW、`ROS_LOCALHOST_ONLY` 和仿真是否已就绪。 |
 | 只有 TF，点云或轨迹没有变化 | 确认图层可见、Gazebo 物理未暂停、IMU 已完成初始化。可用 `ros2 topic hz /fastlio2/world_cloud` 检查实际发布频率。 |
 | 选择 `map` 时点云不显示 | LIO 使用 `lidar`。PGO 模式可用 `ros2 run tf2_ros tf2_echo map lidar` 检查全局对齐发布。 |
@@ -167,7 +167,7 @@ Go2 / Go2w 的图层、固定系、视角、话题、点云累积及跟随帧集
 | --- | --- | --- |
 | 名称 | Go2 仿真 117 | 控制台用于区分多台机器人和多个仿真会话。 |
 | 主机 | `127.0.0.1` | 使用 Bridge 或反代的主机地址。 |
-| 监听端口 | `8766` | 直连填 Bridge 端口。走反代时填浏览器访问的网关端口。 |
+| 监听端口 | `8771` | 直连填 Bridge 端口。走反代时填浏览器访问的网关端口。 |
 | ROS Domain | `117` | 与 Bridge 所在终端的 `ROS_DOMAIN_ID` 一致。 |
 | 协议 | `ws` | 本机 HTTP 开发使用 WS。HTTPS 控制台使用 WSS。 |
 | 路径 | `/` | Bridge 直连用根路径。反代场景填网关配置的路径，如 `/api/go2-sim/ws`。 |

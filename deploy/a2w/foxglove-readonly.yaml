@@ -29,3 +29,5 @@
       - "^/localizer/map_cloud$"
       - "^/localizer/alignment$"
       - "^/a2/telemetry/velocity$"
+      - "^/console/teleop/capabilities$"
+      - "^/console/teleop/state$"

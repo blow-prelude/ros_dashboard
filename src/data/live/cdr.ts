@@ -90,18 +90,40 @@ export function encodePointStamped({ frameId, stampNs, x, y, z }: {
   if (stampNs < 0n || stampNs > MAX_ROS_STAMP_NS) throw new Error('目标点 ROS 时间戳超出有效范围');
   if (![x, y, z].every(Number.isFinite)) throw new Error('目标点坐标必须为有限数值');
 
+  return encodeStampedDoubles(utf8Bytes, stampNs, [x, y, z]);
+}
+
+export function encodeTwistStamped(
+  frameId: string, stampNs: bigint, { vx, vy, wz }: { vx: number; vy: number; wz: number },
+): Uint8Array {
+  if (stampNs < 0n || stampNs > MAX_ROS_STAMP_NS) throw new Error('速度指令 ROS 时间戳超出有效范围');
+  if (![vx, vy, wz].every(Number.isFinite)) throw new Error('速度指令必须为有限数值');
+  return encodeStampedDoubles(textEncoder.encode(frameId), stampNs, [vx, vy, 0, 0, 0, wz]);
+}
+
+export function encodeString(value: string): Uint8Array {
+  const utf8 = textEncoder.encode(value);
+  const payload = new Uint8Array(9 + utf8.length);
+  payload[1] = 1;
+  new DataView(payload.buffer).setUint32(4, utf8.length + 1, true);
+  payload.set(utf8, 8);
+  return payload;
+}
+
+export function encodeBool(value: boolean): Uint8Array {
+  return Uint8Array.of(0, 1, 0, 0, Number(value));
+}
+
+function encodeStampedDoubles(utf8Bytes: Uint8Array, stampNs: bigint, values: readonly number[]) {
   const end = 16 + utf8Bytes.length + 1;
   const pad = (8 - ((end - 4) % 8)) % 8;
-  const payload = new Uint8Array(end + pad + 24);
+  const payload = new Uint8Array(end + pad + values.length * 8);
   const view = new DataView(payload.buffer);
-  payload.set([0, 1, 0, 0]);
+  payload[1] = 1;
   view.setInt32(4, Number(stampNs / NS_PER_SECOND), true);
   view.setUint32(8, Number(stampNs % NS_PER_SECOND), true);
   view.setUint32(12, utf8Bytes.length + 1, true);
   payload.set(utf8Bytes, 16);
-  view.setFloat64(end + pad, x, true);
-  view.setFloat64(end + pad + 8, y, true);
-  view.setFloat64(end + pad + 16, z, true);
+  values.forEach((value, index) => view.setFloat64(end + pad + index * 8, value, true));
   return payload;
 }
-

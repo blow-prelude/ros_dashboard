@@ -17,6 +17,7 @@ import {
   getDemoSceneSnapshot,
   WAREHOUSE_BLUEPRINT,
 } from '@/data/demoFixtures';
+import { MockTeleop } from './mockTeleop';
 import { stepPlanarKinematics, yawToQuaternion } from '@/features/viewport/rosMath';
 
 function buildRos2Odometry(pose: Pose2D, twist: Twist2D, nowMs: number): Ros2OdometryMessage {
@@ -102,9 +103,12 @@ export class MockRobotDataSource implements RobotDataSource {
   private hardwareTimer: ReturnType<typeof setInterval> | null = null;
   private lastTopicEmitMs = 0;
 
+  readonly teleop = new MockTeleop((twist) => this.demoControls.setTwist(twist));
+
   constructor(initialDeviceId = DEMO_DEVICE_CATALOG[0].id) {
     const found = this.devices.find((d) => d.id === initialDeviceId && d.agentReady) ?? this.devices[0];
     this.activeDevice = found;
+    this.teleop.connect(found);
     this.hardware = this.computeHardwareMetrics(Date.now(), 'fresh');
     this.startTimers();
   }
@@ -120,6 +124,7 @@ export class MockRobotDataSource implements RobotDataSource {
     }
     this.activeDevice = target;
     this.status = 'connected';
+    this.teleop.connect(target);
     this.twist = { vx: 0, vy: 0, wz: 0 };
     this.hardware = this.computeHardwareMetrics(Date.now(), 'fresh');
     this.startTimers();
@@ -131,6 +136,7 @@ export class MockRobotDataSource implements RobotDataSource {
 
   disconnect(): void {
     this.status = 'disconnected';
+    this.teleop.disconnect();
     this.twist = { vx: 0, vy: 0, wz: 0 };
     this.stopTimers();
     this.hardware = {
@@ -349,6 +355,7 @@ export class MockRobotDataSource implements RobotDataSource {
   };
 
   dispose(): void {
+    this.teleop.disconnect();
     this.stopTimers();
     this.statusSubs.clear();
     this.hardwareSubs.clear();

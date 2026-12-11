@@ -38,7 +38,8 @@ describe('persistence', () => {
         version: 1,
         fixedFrame: 'odom',
         teleopSettings: {
-          keyMap: { ...DEFAULT_TELEOP_SETTINGS.keyMap, forward: 'u' }, // conflicts with turnLeft='u'
+          schemaVersion: 2,
+          keyMap: { ...DEFAULT_TELEOP_SETTINGS.keyMap, forward: 'u' },
           limits: { maxVx: 99, maxVy: -5, maxWz: 0.8 },
         },
       }),
@@ -50,6 +51,25 @@ describe('persistence', () => {
     expect(prefs.teleopSettings.limits.maxVx).toBe(1.0);
     expect(prefs.teleopSettings.limits.maxVy).toBe(0.05);
     expect(prefs.teleopSettings.limits.maxWz).toBe(0.8);
+  });
+
+  it('migrates legacy key bindings and remembers acknowledgement of the upgrade', () => {
+    window.localStorage.setItem(PERSISTENCE_CONFIG.storageKey, JSON.stringify({
+      teleopSettings: {
+        keyMap: { turnLeft: 'q', forward: 'w', turnRight: 'e', strafeLeft: 'a',
+          stop: 's', strafeRight: 'd', backward: 'x' },
+        limits: { maxVx: 0.4, maxVy: 0.3, maxWz: 0.8 },
+      },
+    }));
+    const legacy = loadPersistedPrefs();
+    expect(legacy.teleopSettings.keyMap).toEqual(DEFAULT_TELEOP_SETTINGS.keyMap);
+    expect(legacy.teleopSettings.limits).toEqual({ maxVx: 0.4, maxVy: 0.3, maxWz: 0.8 });
+    expect(legacy.teleopKeyUpgradePending).toBe(true);
+    savePersistedPrefs(legacy);
+    expect(loadPersistedPrefs().teleopKeyUpgradePending).toBe(true);
+    useUiStore.setState({ teleopSettings: legacy.teleopSettings, teleopKeyUpgradePending: true });
+    useUiStore.getState().dismissTeleopKeyUpgrade();
+    expect(loadPersistedPrefs().teleopKeyUpgradePending).toBe(false);
   });
 
   it('starts each A2W preset from its own defaults and migrates legacy preferences into the general slot', () => {
@@ -76,6 +96,7 @@ describe('persistence', () => {
     const raw = window.localStorage.getItem(PERSISTENCE_CONFIG.storageKey) ?? '';
     expect(raw).not.toContain('teleopEnabled');
     expect(raw).not.toContain('twist');
+    expect(JSON.parse(raw).teleopSettings.schemaVersion).toBe(2);
 
     const loaded = loadPersistedPrefs();
     expect(loaded.teleopSettings.keyMap.forward).toBe('w');

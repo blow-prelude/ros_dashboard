@@ -13,7 +13,7 @@ export default defineConfig({
     host: '127.0.0.1',
     proxy: {
       '^/api/go2-sim/ws(?:\\?|$)': {
-        target: 'ws://127.0.0.1:8766',
+        target: 'ws://127.0.0.1:8771',
         ws: true,
         rewrite: () => '/',
         bypass: (request, response) => {

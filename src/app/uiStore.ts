@@ -106,6 +106,7 @@ export interface WorkbenchUiState {
   // Teleop (enabled is NEVER persisted)
   teleopEnabled: boolean;
   teleopSettings: TeleopSettings;
+  teleopKeyUpgradePending: boolean;
 
   // Connection manual draft (demo draft only)
   manualDraft: ManualConnectionDraft;
@@ -169,6 +170,7 @@ export interface WorkbenchUiState {
   setTeleopEnabled: (enabled: boolean) => void;
   saveTeleopSettings: (settings: TeleopSettings) => void;
   resetTeleopSettings: () => void;
+  dismissTeleopKeyUpgrade: () => void;
 
   saveManualDraft: (draft: ManualConnectionDraft) => void;
 
@@ -202,6 +204,7 @@ function persistSubset(state: WorkbenchUiState): void {
     layers: state.layers,
     viewMode: state.viewMode,
     teleopSettings: state.teleopSettings,
+    teleopKeyUpgradePending: state.teleopKeyUpgradePending,
     manualDraft: state.manualDraft,
   });
 }
@@ -244,6 +247,7 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
 
   teleopEnabled: false,
   teleopSettings: initialPrefs.teleopSettings,
+  teleopKeyUpgradePending: initialPrefs.teleopKeyUpgradePending,
 
   manualDraft: initialPrefs.manualDraft,
 
@@ -294,7 +298,10 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
   setPlannerOverlayStatuses: (plannerOverlayStatuses) => set({ plannerOverlayStatuses }),
   setPipVideoOpen: (pipVideoOpen) => set({ pipVideoOpen }),
   setPipVideoPaused: (pipVideoPaused) => set({ pipVideoPaused }),
-  setPipVideoExpandedModal: (pipVideoExpandedModal) => set({ pipVideoExpandedModal }),
+  setPipVideoExpandedModal: (pipVideoExpandedModal) => set((state) => ({
+    pipVideoExpandedModal,
+    teleopEnabled: !pipVideoExpandedModal && state.teleopEnabled,
+  })),
   setSelectedCameraId: (selectedCameraId) => set({ selectedCameraId }),
 
   setConnectionModalOpen: (open) =>
@@ -466,6 +473,11 @@ export const useUiStore = create<WorkbenchUiState>((set, get) => ({
         limits: { ...DEFAULT_TELEOP_SETTINGS.limits },
       },
     });
+    persistSubset(get());
+  },
+
+  dismissTeleopKeyUpgrade: () => {
+    set({ teleopKeyUpgradePending: false });
     persistSubset(get());
   },
 

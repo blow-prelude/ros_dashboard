@@ -1,5 +1,5 @@
 ﻿import { expect, it } from 'vitest';
-import { CdrReader, encodePointStamped } from './cdr';
+import { CdrReader, encodeBool, encodePointStamped, encodeString, encodeTwistStamped } from './cdr';
 
 const point = { frameId: 'map', stampNs: 123_456_789_012n, x: 1.25, y: -2.5, z: 3.75 };
 
@@ -41,3 +41,18 @@ it.each([
   expect(() => encodePointStamped({ ...point, ...input })).toThrow(message);
 });
 
+
+it('encodes all TwistStamped fields with ROS alignment and zero unused axes', () => {
+  const reader = new CdrReader(encodeTwistStamped('v1:2:0123abcd:5:6', 5_000_000_090n, { vx: 1, vy: -0.5, wz: 0.25 }));
+  expect(reader.header()).toEqual({ frame_id: 'v1:2:0123abcd:5:6', stamp: { sec: 5, nanosec: 90 } });
+  expect(Array.from({ length: 6 }, () => reader.f64())).toEqual([1, -0.5, 0, 0, 0, 0.25]);
+  expect(reader.remaining).toBe(0);
+});
+
+it('encodes ROS String and Bool with CDR encapsulation', () => {
+  const text = new CdrReader(encodeString('停车'));
+  expect(text.string()).toBe('停车');
+  expect(text.remaining).toBe(0);
+  expect(encodeBool(true)).toEqual(Uint8Array.of(0, 1, 0, 0, 1));
+  expect(encodeBool(false)).toEqual(Uint8Array.of(0, 1, 0, 0, 0));
+});

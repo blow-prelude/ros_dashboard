@@ -982,9 +982,94 @@
   margin-top: 2px;
 }
 
+.wb-teleop-body,
+.wb-teleop-control-group,
+.wb-teleop-action {
+  min-width: 0;
+}
+
+.wb-teleop-badges,
+.wb-teleop-action-grid {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+
+.wb-teleop-state,
+.wb-teleop-extensions,
+.wb-teleop-action,
+.wb-teleop-control-group,
+.wb-teleop-notice,
+.wb-telemetry {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.wb-teleop-state {
+  font-size: 11px;
+}
+
+.wb-teleop-control-group {
+  margin: 0;
+  padding: 8px;
+  font-size: 11px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.wb-teleop-control-group legend {
+  padding: 0 4px;
+  font-weight: 600;
+}
+
+.wb-teleop-control-group label {
+  flex-wrap: wrap;
+}
+
+.wb-teleop-control-group input {
+  flex-basis: 100%;
+}
+
+.wb-teleop-notice {
+  align-items: flex-start;
+  border-color: var(--color-warning);
+  font-size: 11px;
+}
+
+.wb-teleop-key-hint {
+  margin: 0 0 6px;
+}
+
+.wb-teleop-notice p,
+.wb-teleop-confirm h2,
+.wb-teleop-confirm p {
+  margin: 0;
+}
+
+.wb-teleop-limits {
+  display: grid;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.wb-modal-content.wb-teleop-confirm {
+  width: min(420px, calc(100vw - 32px));
+}
+
+.wb-teleop-confirm h2 {
+  font-size: 16px;
+}
+
+.wb-teleop-confirm .wb-modal-footer {
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .wb-keypad {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
 
@@ -1022,7 +1107,11 @@
   border-style: dashed;
   border-color: var(--color-border);
   color: var(--color-dim);
+}
+
+.wb-keycap:disabled {
   cursor: not-allowed;
+  opacity: 0.6;
 }
 
 .wb-keycap-letter {

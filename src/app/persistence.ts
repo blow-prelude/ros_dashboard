@@ -29,6 +29,7 @@ export interface PersistedWorkbenchPrefs extends PresetPreferences {
   presetId: PresetId;
   layersByPreset: Record<PresetId, PresetPreferences>;
   teleopSettings: TeleopSettings;
+  teleopKeyUpgradePending: boolean;
   manualDraft: ManualConnectionDraft;
 }
 
@@ -41,12 +42,15 @@ export const DEFAULT_MANUAL_DRAFT: ManualConnectionDraft = {
   videoChannel: 'go2rtc_webrtc',
 };
 
-function sanitizeTeleopSettings(raw: unknown): TeleopSettings {
-  if (!raw || typeof raw !== 'object') return DEFAULT_TELEOP_SETTINGS;
-  const obj = raw as Record<string, unknown>;
+const TELEOP_SETTINGS_SCHEMA_VERSION = 2;
+
+function sanitizeTeleopSettings(raw: unknown): Pick<PersistedWorkbenchPrefs, 'teleopSettings' | 'teleopKeyUpgradePending'> {
+  const obj = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+  const hasKeyMap = Boolean(obj.keyMap && typeof obj.keyMap === 'object');
+  const isCurrent = obj.schemaVersion === TELEOP_SETTINGS_SCHEMA_VERSION;
 
   const keyMap = { ...DEFAULT_TELEOP_SETTINGS.keyMap };
-  if (obj.keyMap && typeof obj.keyMap === 'object') {
+  if (isCurrent && hasKeyMap) {
     const rawMap = obj.keyMap as Record<string, unknown>;
     for (const spec of TELEOP_ACTION_SPECS) {
       const candidate = typeof rawMap[spec.id] === 'string' ? normalizeBindableKey(rawMap[spec.id] as string) : null;
@@ -64,7 +68,10 @@ function sanitizeTeleopSettings(raw: unknown): TeleopSettings {
     maxWz: typeof rawLimits.maxWz === 'number' ? rawLimits.maxWz : DEFAULT_TELEOP_SETTINGS.limits.maxWz,
   });
 
-  return { keyMap: safeKeyMap, limits };
+  return {
+    teleopSettings: { keyMap: safeKeyMap, limits },
+    teleopKeyUpgradePending: isCurrent ? obj.keyUpgradePending === true : hasKeyMap,
+  };
 }
 
 function migrateLayers(presetId: PresetId, raw: unknown): LayerConfig[] {
@@ -197,7 +204,7 @@ export function loadPersistedPrefs(): PersistedWorkbenchPrefs {
     presetId,
     layersByPreset,
     ...layersByPreset[presetId],
-    teleopSettings: sanitizeTeleopSettings(saved.teleopSettings),
+    ...sanitizeTeleopSettings(saved.teleopSettings),
     manualDraft: sanitizeManualDraft(saved.manualDraft),
   };
 }
@@ -205,11 +212,15 @@ export function loadPersistedPrefs(): PersistedWorkbenchPrefs {
 export function savePersistedPrefs(prefs: PersistedWorkbenchPrefs): void {
   if (typeof window === 'undefined') return;
   try {
-    const { version, presetId, layersByPreset, manualDraft, teleopSettings } = prefs;
+    const { version, presetId, layersByPreset, manualDraft, teleopSettings, teleopKeyUpgradePending } = prefs;
     window.localStorage.setItem(PERSISTENCE_CONFIG.storageKey, JSON.stringify({
       version, presetId, layersByPreset: { ...layersByPreset, [presetId]: {
         fixedFrame: prefs.fixedFrame, layers: prefs.layers, viewMode: prefs.viewMode,
-      } }, manualDraft, teleopSettings,
+      } }, manualDraft, teleopSettings: {
+        schemaVersion: TELEOP_SETTINGS_SCHEMA_VERSION,
+        keyUpgradePending: teleopKeyUpgradePending,
+        ...teleopSettings,
+      },
     }));
   } catch {
     // Storage quota or private mode: ignore silently without disrupting workbench operation
