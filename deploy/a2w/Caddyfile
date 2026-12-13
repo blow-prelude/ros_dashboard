@@ -35,14 +35,6 @@ https://{$A2W_SITE} {
 			header_up -Cookie
 		}
 
-		@planner_params {
-			method GET
-			path /api/a2w/planner-params/pct /api/a2w/planner-params/scan
-		}
-		reverse_proxy @planner_params 127.0.0.1:8768 {
-			header_up -Authorization
-			header_up -Cookie
-		}
 		import ../map-saver/routes.caddy /api/a2w/map-save https://{$A2W_SITE} 127.0.0.1:8769
 		respond /api/a2w/* 404
 

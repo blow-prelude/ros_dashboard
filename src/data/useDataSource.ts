@@ -30,6 +30,7 @@ export const ConnectionTargetContext = createContext<{
   error: string;
 } | null>(null);
 export const LocalMapContext = createContext<LocalMapSource | null>(null);
+export const NavBaseMapContext = createContext<LocalMapSource | null>(null);
 
 export function useConnectionTarget() {
   return useContext(ConnectionTargetContext);
@@ -43,6 +44,17 @@ export function useLocalMapSource() {
 
 export function useLocalMapSnapshot() {
   const source = useLocalMapSource();
+  return useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
+}
+
+export function useNavBaseMapSource() {
+  const source = useContext(NavBaseMapContext);
+  if (!source) throw new Error('useNavBaseMapSource must be used within a DataSourceProvider');
+  return source;
+}
+
+export function useNavBaseMapSnapshot() {
+  const source = useNavBaseMapSource();
   return useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
 }
 

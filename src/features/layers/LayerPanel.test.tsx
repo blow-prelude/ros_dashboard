@@ -1,30 +1,42 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadPersistedPrefs } from '@/app/persistence';
 import { useUiStore } from '@/app/uiStore';
 import type { RobotDataSource, TopicMeta } from '@/data/contracts';
+import { LocalMapSource } from '@/data/maps/localMapSource';
 import { MockRobotDataSource } from '@/data/mockSource';
-import { DataSourceContext } from '@/data/useDataSource';
+import { DataSourceContext, NavBaseMapContext } from '@/data/useDataSource';
 import { LayerPanel } from './LayerPanel';
 
 describe('editable scene layers', () => {
   let mock: MockRobotDataSource;
+  let navBaseMaps: LocalMapSource;
 
   beforeEach(() => {
     window.localStorage.clear();
     const { layersByPreset } = loadPersistedPrefs();
     useUiStore.setState({ presetId: 'custom', layersByPreset, ...layersByPreset.custom, sceneView: 'scene' });
     mock = new MockRobotDataSource('rover-01');
+    navBaseMaps = new LocalMapSource();
   });
 
-  afterEach(() => mock.dispose());
+  afterEach(() => {
+    navBaseMaps.dispose();
+    mock.dispose();
+  });
 
   function renderPanel(topics: TopicMeta[] = [], liveProfile: RobotDataSource['liveProfile'] = 'generic') {
     const source = Object.assign<RobotDataSource, Partial<RobotDataSource>>(mock, {
       mode: 'live', liveProfile, getTopics: () => topics,
     });
-    render(<DataSourceContext.Provider value={source}><LayerPanel /></DataSourceContext.Provider>);
+    render(
+      <DataSourceContext.Provider value={source}>
+        <NavBaseMapContext.Provider value={navBaseMaps}>
+          <LayerPanel />
+        </NavBaseMapContext.Provider>
+      </DataSourceContext.Provider>,
+    );
   }
 
   it('offers discovered compatible topics and lets the user rename and remove a layer', async () => {
@@ -125,5 +137,29 @@ describe('editable scene layers', () => {
     expect(useUiStore.getState().viewMode).toBe('2d');
     expect(screen.getByLabelText('切换图层 仓库地图 显隐')).toBeChecked();
     expect(screen.queryByLabelText('切换图层 TF 坐标系 显隐')).toBeNull();
+  });
+
+  it('renders go2_sim_navigation local base map controls isolated from MapTools', async () => {
+    const user = userEvent.setup();
+    const loadSpy = vi.spyOn(navBaseMaps, 'loadSingleLayer').mockResolvedValue(true);
+    useUiStore.getState().setPresetId('go2_sim_navigation');
+    useUiStore.getState().setSelectedLayerId('go2_sim_nav_pcd');
+    renderPanel([
+      { name: '/pct_path', messageType: 'nav_msgs/msg/Path', status: 'active', hz: 1 },
+      { name: '/plan', messageType: 'nav_msgs/msg/Path', status: 'active', hz: 5 },
+      { name: '/pct_marker', messageType: 'visualization_msgs/msg/Marker', status: 'active', hz: 1 },
+    ], 'go2_sim');
+
+    expect(screen.getByLabelText('切换图层 本地 PCD 底图 显隐')).toBeChecked();
+    expect(screen.getByLabelText('切换图层 本地 PCT 层析地图 显隐')).toBeChecked();
+    expect(screen.getByLabelText('切换图层 PCT 全局规划路径 显隐')).toBeChecked();
+    expect(screen.getByLabelText('切换图层 SCAN 局部轨迹 显隐')).toBeChecked();
+    expect(screen.getByLabelText('切换图层 PCT 起终点标记 显隐')).toBeChecked();
+    expect(screen.getByLabelText('切换图层 FAST-LIO2 实时点云 显隐')).toBeChecked();
+
+    const fileInput = screen.getByLabelText('选择导航底图 .pcd 文件');
+    const pcd = new File(['VERSION .7\n'], 'map.pcd');
+    await user.upload(fileInput, pcd);
+    expect(loadSpy).toHaveBeenCalledWith('pcd', pcd);
   });
 });

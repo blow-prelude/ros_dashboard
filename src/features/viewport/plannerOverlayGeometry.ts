@@ -2,8 +2,9 @@ import { Quaternion, Vector3 } from 'three';
 import {
   A2W_PLANNER_OVERLAY_STYLE as STYLE, A2W_PLANNER_PARAMS, type PlannerOverlayId, type PlannerOverlayStatus,
 } from '@/config/a2wPlannerConfig';
+import { GO2_SIM_SCAN_PARAM_BY_NAME } from '@/config/go2SimPlannerConfig';
 import { LIVE_PROFILES } from '@/config/presetRegistry';
-import type { PathData, RobotDataSource, RosParamMap, Transform3D } from '@/data/contracts';
+import type { LiveProfileId, PathData, RobotDataSource, RosParamMap, Transform3D } from '@/data/contracts';
 import { quaternionToYaw } from './rosMath';
 
 type Point = readonly [number, number, number];
@@ -19,6 +20,7 @@ export type PlannerOverlayShape =
   | { kind: 'drop'; points: readonly Point[]; displacement: Point };
 
 interface OverlayContext {
+  profileId?: LiveProfileId;
   fixedFrame: string;
   path: PathData | undefined;
   resolve: NonNullable<RobotDataSource['getLiveTransform']>;
@@ -43,6 +45,13 @@ function numberParam(values: RosParamMap, parameter: { key: string }, min = -Inf
   const value = values[parameter.key];
   return typeof value === 'number' && value >= min ? value : undefined;
 }
+
+function stringParam(values: RosParamMap, key: string): string | undefined {
+  const value = values[key];
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+const go2Param = (name: keyof typeof GO2_SIM_SCAN_PARAM_BY_NAME) => GO2_SIM_SCAN_PARAM_BY_NAME[name];
 
 function cylinder(center: Point, radius: number, down: number, up: number): Cylinder {
   return { kind: 'cylinder', center, radius, zMin: center[2] - down, zMax: center[2] + up };
@@ -250,7 +259,64 @@ function routeDropGeometry(values: RosParamMap, context: OverlayContext): Overla
   return withFrame(context, path.frameId, [{ kind: 'drop', points: path.points, displacement }]);
 }
 
+function go2CollisionGeometry(values: RosParamMap, context: OverlayContext): OverlayGeometry {
+  const radius = numberParam(values, go2Param('map.inflate_radius'), 0);
+  const offset = numberParam(values, go2Param('map.double_cylinder_offset'), 0);
+  const down = numberParam(values, go2Param('map.inflation_z_down'), 0);
+  const up = numberParam(values, go2Param('map.inflation_z_up'), 0);
+  if (radius === undefined || offset === undefined || down === undefined || up === undefined) return missingParams;
+
+  const planningFrame = stringParam(values, go2Param('frames.planning').key) ?? mapFrame;
+  const robotFrame = stringParam(values, go2Param('frames.robot').key) ?? 'body';
+  const pose = lookup(context, planningFrame, robotFrame);
+  if (!pose) return missingTf;
+  const [x, y, z] = pose.translation;
+  const yaw = quaternionToYaw(pose.rotation);
+  const dx = offset * Math.cos(yaw);
+  const dy = offset * Math.sin(yaw);
+  return withFrame(context, planningFrame, [
+    cylinder([x + dx, y + dy, z], radius, down, up),
+    cylinder([x - dx, y - dy, z], radius, down, up),
+  ]);
+}
+
+function go2GoalGeometry(values: RosParamMap, context: OverlayContext): OverlayGeometry {
+  const { path } = context;
+  const center = path?.points.at(-1);
+  if (!path || !center) return missingPath;
+  const goalTolerance = numberParam(values, go2Param('tracker.goal_tolerance'), 0);
+  const slowdownDistance = numberParam(values, go2Param('tracker.slow_down_distance'), 0);
+  if (goalTolerance === undefined || slowdownDistance === undefined) return missingParams;
+
+  const shapes: PlannerOverlayShape[] = [{ kind: 'ring', center, radius: goalTolerance, accent: 'parking' }];
+  if (slowdownDistance > 0) shapes.push({ kind: 'ring', center, radius: slowdownDistance, accent: 'slowdown' });
+  return withFrame(context, path.frameId, shapes);
+}
+
+function go2SlidingGeometry(values: RosParamMap, context: OverlayContext): OverlayGeometry {
+  const x = numberParam(values, go2Param('map.x_size'), 0);
+  const y = numberParam(values, go2Param('map.y_size'), 0);
+  const z = numberParam(values, go2Param('map.z_size'), 0);
+  const groundHeight = numberParam(values, go2Param('map.ground_height'));
+  if (x === undefined || y === undefined || z === undefined || groundHeight === undefined) return missingParams;
+
+  const planningFrame = stringParam(values, go2Param('frames.planning').key) ?? mapFrame;
+  const robotFrame = stringParam(values, go2Param('frames.robot').key) ?? 'body';
+  const pose = lookup(context, planningFrame, robotFrame);
+  if (!pose) return missingTf;
+  const center: Point = [pose.translation[0], pose.translation[1], groundHeight + z / 2];
+  return withFrame(context, planningFrame, [{ kind: 'box', center, size: [x, y, z] }]);
+}
+
 export function buildPlannerOverlay(id: PlannerOverlayId, values: RosParamMap, context: OverlayContext): OverlayGeometry {
+  if (context.profileId === 'go2_sim') {
+    switch (id) {
+      case 'scan_dual_cylinder': return go2CollisionGeometry(values, context);
+      case 'scan_goal_rings': return go2GoalGeometry(values, context);
+      case 'scan_sliding_bbox': return go2SlidingGeometry(values, context);
+      default: return disabled;
+    }
+  }
   switch (id) {
     case 'scan_dual_cylinder': return collisionGeometry(values, context);
     case 'scan_self_filter': return selfFilterGeometry(values, context);

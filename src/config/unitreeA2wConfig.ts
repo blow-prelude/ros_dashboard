@@ -6,7 +6,6 @@ export const A2W_LIVE_CONFIG = {
   robotDomainId: 28,
   websocketPath: '/api/a2w/ws',
   websocketHandshakeMs: 7000,
-  plannerParamsPath: '/api/a2w/planner-params',
   plannerParamsTimeoutMs: 4000,
   telemetryIntervalMs: 100,
   velocityTimeoutMs: 500,

@@ -8,6 +8,21 @@ function mapStem(name: string): string {
   return name.slice(0, name.lastIndexOf('.')).normalize('NFC');
 }
 
+function readSingleFile(layer: LocalMapLayer, file: File): MapWorkerRequest {
+  const dot = file.name.lastIndexOf('.');
+  const stem = mapStem(file.name);
+  const extension = dot >= 0 ? file.name.slice(dot + 1).toLowerCase() : '';
+  const expected = layer === 'pcd' ? 'pcd' : 'pickle';
+  if (extension !== expected) {
+    throw new Error(`「${file.name}」的扩展名必须为 .${expected}。`);
+  }
+  if (stem.length === 0) throw new Error(`「${file.name}」的文件名缺少主体。`);
+  if (file.size === 0) throw new Error(`「${file.name}」是空文件。`);
+  const limit = layer === 'pcd' ? MAP_IMPORT_LIMITS.pcdBytes : MAP_IMPORT_LIMITS.pickleBytes;
+  if (file.size > limit) throw new Error(`「${file.name}」超过 ${formatMapByteLimit(limit)} 文件上限。`);
+  return layer === 'pcd' ? { pcd: file } : { tomogram: file };
+}
+
 function readSelection(files: readonly File[]): MapWorkerRequest {
   if (files.length > 2) throw new Error('一次最多选择两份地图文件。');
   let name = '';
@@ -75,22 +90,42 @@ export class LocalMapSource {
   };
 
   async load(files: readonly File[]): Promise<boolean> {
-    return files.length > 0 && Boolean(await this.importFiles(files, false));
+    return files.length > 0 && Boolean(await this.importFiles(() => readSelection(files), false));
   }
 
   async overlay(file: File): Promise<LocalMapLayer | undefined> {
-    const files = await this.importFiles([file], true);
+    const files = await this.importFiles(() => readSelection([file]), true);
     return files && (files.pcd ? 'pcd' : 'tomogram');
   }
 
-  private async importFiles(files: readonly File[], overlay: boolean): Promise<LocalMapFiles | undefined> {
+  async loadSingleLayer(layer: LocalMapLayer, file: File): Promise<boolean> {
+    return Boolean(await this.importFiles(() => readSingleFile(layer, file), true));
+  }
+
+  clearLayer(layer: LocalMapLayer): void {
+    this.endJob(this.job);
+    const map = this.snapshot.map;
+    if (!map) {
+      this.publish(IDLE);
+      return;
+    }
+    const remaining = layer === 'pcd' ? map.tomogram : map.pcd;
+    if (!remaining) {
+      this.publish(IDLE);
+      return;
+    }
+    const nextFiles: LocalMapFiles = layer === 'pcd' ? { tomogram: remaining } : { pcd: remaining };
+    this.publish({ status: 'ready', map: buildMap(nextFiles) });
+  }
+
+  private async importFiles(prepare: () => MapWorkerRequest, overlay: boolean): Promise<LocalMapFiles | undefined> {
     this.endJob(this.job);
     const map = this.snapshot.map;
     const fail = (error: string) => this.publish({ status: 'error', error, ...(map && { map }) });
     let request: MapWorkerRequest;
     let worker: Worker;
     try {
-      request = readSelection(files);
+      request = prepare();
       worker = this.createWorker();
     } catch (error) {
       fail(error instanceof Error ? error.message : '无法启动地图解析。');

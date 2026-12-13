@@ -1,20 +1,28 @@
-﻿import { A2W_SCENE } from '@/config/a2wViewportConfig';
+﻿import {
+  A2W_PLANNER_PARAM_KEYS, A2W_PLANNER_SERVERS, A2W_PLANNER_WRITABLE_SPECS,
+} from '@/config/a2wPlannerConfig';
+import { A2W_SCENE } from '@/config/a2wViewportConfig';
 import { GO2_SIM_DEVICE_ID, GO2_SIM_LIVE_CONFIG, GO2_SIM_SCENE, GO2_SIM_TOPICS, GO2_SIM_TOPIC_TYPES } from '@/config/go2SimConfig';
+import {
+  GO2_SIM_SCAN_NODE, GO2_SIM_SCAN_PARAM_KEYS, GO2_SIM_SCAN_WRITABLE_SPECS, type Go2SimPlannerParamSpec,
+} from '@/config/go2SimPlannerConfig';
 import { MAP_SAVE_CONFIG, MAP_SAVE_PREFIXES, MAP_SAVE_UNAVAILABLE } from '@/config/mapSaveConfig';
 import { TELEOP_TOPICS } from '@/config/teleopGatewayConfig';
 import { A2W_LIVE_CONFIG, A2W_TOPICS } from '@/config/unitreeA2wConfig';
 import { NETWORK_VALIDATION } from '@/config/workbenchConfig';
 import type {
   ConnectionStatus, DeviceProfile, GoalPoint3D, GoalPublishAvailability, GoalPublishBlockReason, GoalPublishReceipt,
-  HardwareMetrics, LiveProfileId, MapPoseState, MapSaveRequest, OccupancyGridData, PathData, PointCloudData, Pose2D, Pose3D,
-  RobotDataSource, RobotTelemetrySnapshot, SceneMarker, SceneSnapshot, TopicMeta, Twist2D,
+  HardwareMetrics, LiveProfileId, MapPoseState, MapSaveRequest, OccupancyGridData, PathData,
+  PlannerParameterResult, PlannerParameterUpdateResult, PointCloudData, Pose2D, Pose3D,
+  RobotDataSource, RobotTelemetrySnapshot, RosParamMap, RosParamScalar, SceneMarker, SceneSnapshot, TopicMeta, Twist2D,
 } from '@/data/contracts';
 import { encodePointStamped, MAX_ROS_STAMP_NS } from './cdr';
-import { FoxgloveClient, type FoxgloveChannel, type FoxgloveSocketFactory } from './foxgloveClient';
+import {
+  FoxgloveClient, type FoxgloveChannel, type FoxgloveParameter, type FoxgloveParameterWrite, type FoxgloveSocketFactory,
+} from './foxgloveClient';
 import { LiveTeleop } from './liveTeleop';
 import { loadMapAssets } from './mapAssetClient';
 import { MapSaveClient } from './mapSaveClient';
-import { loadPlannerParameters } from './plannerParamsClient';
 import {
   decodeAlignment, decodeClock, decodeLaserScan, decodeMarker, decodeOccupancyGrid, decodeOdometry, decodePath,
   decodePointCloud, decodeSceneMarkers, decodeTf, decodeTwistStamped, stampNs, yawFromQuaternion, type CloudDecodeBuffers,
@@ -59,7 +67,41 @@ const GO2_SIM_STATIC_TOPICS = new Set<string>([GO2_SIM_TOPICS.tfStatic]);
 const MAX_ACTIVE_MARKERS = 512;
 const MAX_ACTIVE_MARKER_POINTS = 100_000;
 const ASSETS = [A2W_TOPICS.pcd, A2W_TOPICS.tomogram];
-const PATHS = new Set<string>([A2W_TOPICS.pct, A2W_TOPICS.pctRaw, A2W_TOPICS.scan]);
+const PATHS = new Set<string>([
+  A2W_TOPICS.pct, A2W_TOPICS.pctRaw, A2W_TOPICS.scan,
+  GO2_SIM_TOPICS.pctPath, GO2_SIM_TOPICS.scanPath,
+]);
+
+function isScalarParam(value: unknown): value is RosParamScalar {
+  return typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)) || typeof value === 'string';
+}
+
+function toRosParamMap(parameters: readonly FoxgloveParameter[]): RosParamMap {
+  const values: Record<string, RosParamScalar> = {};
+  for (const param of parameters) {
+    if (isScalarParam(param.value)) values[param.name] = param.value;
+  }
+  return values;
+}
+
+function validateGo2ScanParam(spec: Go2SimPlannerParamSpec, value: RosParamScalar): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new Error(`${spec.label} 必须为有效数值`);
+  }
+  if (spec.min !== undefined && value < spec.min) {
+    throw new Error(`${spec.label} 不能小于 ${spec.min}`);
+  }
+  if (spec.exclusiveMin !== undefined && value <= spec.exclusiveMin) {
+    throw new Error(`${spec.label} 必须大于 ${spec.exclusiveMin}`);
+  }
+  if (spec.max !== undefined && value > spec.max) {
+    throw new Error(`${spec.label} 不能大于 ${spec.max}`);
+  }
+  if (spec.exclusiveMax !== undefined && value >= spec.exclusiveMax) {
+    throw new Error(`${spec.label} 必须小于 ${spec.exclusiveMax}`);
+  }
+  return value;
+}
 
 const A2W_LIVE = 'A2W 网关接入';
 const WAITING_ROBOT_CLOCK = '等待机器人 ROS 时钟同步';
@@ -238,33 +280,40 @@ export class LiveRobotDataSource implements RobotDataSource {
   getLiveSceneEpoch() { return this.sceneEpoch; }
 
   getGoalPublishAvailability(): GoalPublishAvailability {
-    const { goalFrameId: frameId, goalTopic: topic, goalCooldownMs } = A2W_LIVE_CONFIG;
+    const goalConfig = this.simulation ? GO2_SIM_LIVE_CONFIG : A2W_LIVE_CONFIG;
+    const { goalFrameId: frameId, goalTopic: topic, goalCooldownMs } = goalConfig;
     const unavailable = { ready: false, gatewaySupported: false, frameId, topic };
-    if (!this.a2w) {
-      return { ...unavailable, blockReason: 'unsupported_gateway', reason: '当前连接不支持 A2W 目标点下发' };
+    if (!this.a2w && !this.simulation) {
+      return { ...unavailable, blockReason: 'unsupported_gateway', reason: '当前连接不支持目标点下发' };
     }
     if (this.status !== 'connected') {
-      return { ...unavailable, blockReason: 'disconnected', reason: '请先连接 A2W 网关' };
+      return { ...unavailable, blockReason: 'disconnected', reason: `请先连接 ${this.gatewayName} 网关` };
     }
-    const teleop = this.teleop;
-    if (!this.client?.canClientPublish() || !teleop) {
+    if (!this.client?.canClientPublish() || (this.a2w && !this.teleop)) {
+      const yamlHint = this.simulation ? 'deploy/go2-sim/foxglove.yaml' : 'deploy/a2w/foxglove.yaml';
       return { ...unavailable, blockReason: 'unsupported_gateway',
-        reason: '当前网关不支持指令发布，请使用 deploy/a2w/foxglove.yaml 启动 Foxglove Bridge' };
+        reason: `当前网关不支持指令发布，请使用 ${yamlHint} 启动 Foxglove Bridge` };
     }
 
     const blocked = { ...unavailable, gatewaySupported: true };
-    if (teleop.getSnapshot().state?.staticNavPreempted) {
-      return { ...blocked, blockReason: 'static_nav_preempted', reason: '静态导航已被遥控抢占，重新启动导航后可发送目标' };
-    }
-    if (teleop.navBlocked()) {
-      return { ...blocked, blockReason: 'teleop_active', reason: '遥控持有控制权或急停已锁存，暂不能发送导航目标' };
+    if (this.a2w && this.teleop) {
+      if (this.teleop.getSnapshot().state?.staticNavPreempted) {
+        return { ...blocked, blockReason: 'static_nav_preempted', reason: '静态导航已被遥控抢占，重新启动导航后可发送目标' };
+      }
+      if (this.teleop.navBlocked()) {
+        return { ...blocked, blockReason: 'teleop_active', reason: '遥控持有控制权或急停已锁存，暂不能发送导航目标' };
+      }
     }
     const now = performance.now();
-    const localizerMode = this.isLocalizerMode();
+    const localizerMode = this.a2w && this.isLocalizerMode();
     if (localizerMode && !this.isAligned(now)) {
       return { ...blocked, blockReason: 'waiting_alignment', reason: '等待重定位对齐有效' };
     }
-    if (!localizerMode && !this.frames.getKnownFrames().has(frameId)) {
+    if (this.simulation) {
+      if (!this.frames.getKnownFrames().has(frameId) || !this.frames.getTransform(frameId, 'body', undefined, now, true)) {
+        return { ...blocked, blockReason: 'missing_map_frame', reason: '未检测到 map → body 坐标系，请确认仿真导航栈已启动' };
+      }
+    } else if (!localizerMode && !this.frames.getKnownFrames().has(frameId)) {
       return { ...blocked, blockReason: 'missing_map_frame', reason: '未检测到 map 坐标系，请确认导航栈已启动' };
     }
     if (this.estimateRobotStampNs(now) === undefined) {
@@ -280,7 +329,8 @@ export class LiveRobotDataSource implements RobotDataSource {
   }
 
   publishNavGoal(goal: GoalPoint3D): GoalPublishReceipt {
-    const { goalTopic: topic, goalFrameId, goalMaxHorizontalM, goalMaxVerticalM, goalSchemaName, goalCooldownMs } = A2W_LIVE_CONFIG;
+    const goalConfig = this.simulation ? GO2_SIM_LIVE_CONFIG : A2W_LIVE_CONFIG;
+    const { goalTopic: topic, goalFrameId, goalMaxHorizontalM, goalMaxVerticalM, goalSchemaName, goalCooldownMs } = goalConfig;
     const { frameId, x, y, z } = goal;
     const receipt = { topic, sentAtMs: Date.now() };
     if (frameId !== goalFrameId || ![x, y, z].every(Number.isFinite) ||
@@ -304,7 +354,7 @@ export class LiveRobotDataSource implements RobotDataSource {
         message: error instanceof Error ? error.message : '目标点编码失败' };
     }
     if (!this.client?.publishClientMessage(topic, goalSchemaName, payload)) {
-      return { ...receipt, ok: false, blockReason: 'send_failed', message: '目标点发送失败，请检查 A2W 网关连接' };
+      return { ...receipt, ok: false, blockReason: 'send_failed', message: `目标点发送失败，请检查 ${this.gatewayName} 网关连接` };
     }
 
     this.lastGoalSentAtMs = now;
@@ -319,18 +369,22 @@ export class LiveRobotDataSource implements RobotDataSource {
     return { ok: true, goal, topic, sentAtMs: Date.now(), rosStampNs, message: '已下发 /clicked_point，等待导航栈规划' };
   }
 
-  async queryParameters(serverId: 'pct' | 'scan', signal?: AbortSignal) {
-    if (!this.a2w || this.status !== 'connected') throw new Error('请先连接 A2W 网关');
+  private async runWithParameterTimeout<T>(
+    timeoutMs: number,
+    timeoutMessage: string,
+    signal: AbortSignal | undefined,
+    task: (requestSignal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
     const connection = this.parameterSession.signal;
     const request = new AbortController();
-    const abort = () => request.abort();
-    const timeout = setTimeout(() => request.abort(new Error('查询 A2W 参数超时')), A2W_LIVE_CONFIG.plannerParamsTimeoutMs);
+    const abort = () => request.abort(signal?.reason);
+    const timeout = setTimeout(() => request.abort(new Error(timeoutMessage)), timeoutMs);
     signal?.addEventListener('abort', abort, { once: true });
     connection.addEventListener('abort', abort, { once: true });
     if (signal?.aborted || connection.aborted) abort();
     try {
       request.signal.throwIfAborted();
-      const result = await loadPlannerParameters(serverId, request.signal, this.options.fetcher ?? fetch);
+      const result = await task(request.signal);
       request.signal.throwIfAborted();
       return result;
     } finally {
@@ -338,6 +392,107 @@ export class LiveRobotDataSource implements RobotDataSource {
       signal?.removeEventListener('abort', abort);
       connection.removeEventListener('abort', abort);
     }
+  }
+
+  private parameterTarget(serverId: 'pct' | 'scan') {
+    if (this.a2w) {
+      return {
+        keys: A2W_PLANNER_PARAM_KEYS[serverId],
+        nodes: A2W_PLANNER_SERVERS[serverId].nodes,
+        writable: A2W_PLANNER_WRITABLE_SPECS[serverId],
+        timeoutMs: A2W_LIVE_CONFIG.plannerParamsTimeoutMs,
+        yamlPath: 'deploy/a2w/foxglove.yaml',
+      };
+    }
+    if (this.simulation && serverId === 'scan') {
+      return {
+        keys: GO2_SIM_SCAN_PARAM_KEYS,
+        nodes: [GO2_SIM_SCAN_NODE] as const,
+        writable: GO2_SIM_SCAN_WRITABLE_SPECS,
+        timeoutMs: GO2_SIM_LIVE_CONFIG.parameterTimeoutMs,
+        yamlPath: 'deploy/go2-sim/foxglove.yaml',
+      };
+    }
+    return null;
+  }
+
+  async queryParameters(serverId: 'pct' | 'scan', signal?: AbortSignal): Promise<PlannerParameterResult> {
+    const target = this.parameterTarget(serverId);
+    if (!target) throw new Error('当前连接不支持查询该规划器参数');
+    if (this.status !== 'connected') throw new Error(`请先连接 ${this.gatewayName} 网关`);
+    const client = this.client;
+    if (!client?.canQueryParameters()) {
+      throw new Error(`当前网关未开启参数协议，请使用最新 ${target.yamlPath} 重启 Foxglove Bridge`);
+    }
+    const raw = await this.runWithParameterTimeout(
+      target.timeoutMs,
+      `查询 ${serverId.toUpperCase()} Planner 参数超时`,
+      signal,
+      (requestSignal) => client.getParameters(target.keys, requestSignal),
+    );
+    const values = toRosParamMap(raw);
+    const unavailableNodes: Record<string, 'not_ready'> = {};
+    for (const node of target.nodes) {
+      const prefix = `${node}.`;
+      if (!Object.keys(values).some((key) => key.startsWith(prefix))) {
+        unavailableNodes[node] = 'not_ready';
+      }
+    }
+    return { values, unavailableNodes };
+  }
+
+  async setParameters(
+    serverId: 'pct' | 'scan',
+    updates: Readonly<Record<string, RosParamScalar>>,
+    signal?: AbortSignal,
+  ): Promise<PlannerParameterUpdateResult> {
+    const target = this.parameterTarget(serverId);
+    if (!target) throw new Error('当前连接不支持在线修改规划器参数');
+    if (this.status !== 'connected') throw new Error(`请先连接 ${this.gatewayName} 网关`);
+    const client = this.client;
+    if (!client?.canQueryParameters()) {
+      throw new Error(`当前网关未开启参数协议，请使用最新 ${target.yamlPath} 重启 Foxglove Bridge`);
+    }
+    const entries = Object.entries(updates);
+    if (entries.length === 0) {
+      return { values: {}, appliedKeys: [], rejectedKeys: [] };
+    }
+    const writes: FoxgloveParameterWrite[] = entries.map(([key, rawValue]) => {
+      const spec = target.writable[key];
+      if (!spec) throw new Error(`参数 ${key} 不允许在线修改`);
+      if ('valueType' in spec && spec.valueType === 'boolean') {
+        if (typeof rawValue !== 'boolean') throw new Error(`${spec.label} 必须为布尔值`);
+        return { name: key, value: rawValue };
+      }
+      return { name: key, value: validateGo2ScanParam(spec as Go2SimPlannerParamSpec, rawValue), type: 'float64' };
+    });
+    return this.runWithParameterTimeout(
+      target.timeoutMs,
+      `下发 ${serverId.toUpperCase()} Planner 参数超时`,
+      signal,
+      async (requestSignal) => {
+        const ack = await client.setParameters(writes, requestSignal);
+        const ackValues = toRosParamMap(ack);
+        const appliedKeys: string[] = [];
+        const rejectedKeys: string[] = [];
+        for (const write of writes) {
+          const actual = ackValues[write.name];
+          const matched = typeof write.value === 'boolean'
+            ? actual === write.value
+            : typeof actual === 'number' && typeof write.value === 'number' && Math.abs(actual - write.value) <= 1e-6;
+          if (matched) appliedKeys.push(write.name);
+          else rejectedKeys.push(write.name);
+        }
+        const full = await client.getParameters(target.keys, requestSignal);
+        const values = { ...ackValues, ...toRosParamMap(full) };
+        const message = rejectedKeys.length === 0
+          ? `已应用 ${appliedKeys.length} 项参数`
+          : appliedKeys.length > 0
+            ? `已应用 ${appliedKeys.length} 项，${rejectedKeys.length} 项被节点拒绝`
+            : '参数修改被规划器节点拒绝，请检查约束条件';
+        return { values, appliedKeys, rejectedKeys, message };
+      },
+    );
   }
 
   getMapSaveStatus(signal?: AbortSignal) {
@@ -384,10 +539,10 @@ export class LiveRobotDataSource implements RobotDataSource {
   }
 
   getTelemetrySnapshot(): RobotTelemetrySnapshot {
-    if (!this.a2w || this.status !== 'connected') {
+    if ((!this.a2w && !this.simulation) || this.status !== 'connected') {
       return {
         velocity: { status: 'disconnected' },
-        mapPose: { status: 'unavailable', note: '等待 A2W 网关连接', fallbackPose: null },
+        mapPose: { status: 'unavailable', note: `等待 ${this.gatewayName} 网关连接`, fallbackPose: null },
       };
     }
     const now = performance.now();
@@ -420,9 +575,10 @@ export class LiveRobotDataSource implements RobotDataSource {
       const [x, y, z] = transform.translation;
       return { x, y, z, yawRad: yawFromQuaternion(transform.rotation), frameId, childFrameId };
     };
-    const mapPose = poseIn('map', 'base') ?? poseIn('map', 'body');
+    const mapPose = this.simulation ? poseIn('map', 'body') : (poseIn('map', 'base') ?? poseIn('map', 'body'));
     if (aligned && mapPose) return { status: 'ok', pose: mapPose };
-    const fallbackPose = poseIn('camera_init', 'base') ?? poseIn('camera_init', 'body');
+    const worldFrame = this.simulation ? GO2_SIM_SCENE.worldFrame : 'camera_init';
+    const fallbackPose = this.simulation ? poseIn(worldFrame, 'body') : (poseIn(worldFrame, 'base') ?? poseIn(worldFrame, 'body'));
     if (!aligned) return { status: 'waiting_alignment', note: '等待重定位对齐', fallbackPose };
     return {
       status: 'unavailable',
@@ -432,7 +588,7 @@ export class LiveRobotDataSource implements RobotDataSource {
   }
 
   private syncTelemetryTimer() {
-    if (this.telemetrySubscribers.size === 0 || this.status !== 'connected' || !this.a2w) {
+    if (this.telemetrySubscribers.size === 0 || this.status !== 'connected' || (!this.a2w && !this.simulation)) {
       clearInterval(this.telemetryTimer);
       this.telemetryTimer = undefined;
       clearTimeout(this.velocityDeadline);
@@ -546,7 +702,8 @@ export class LiveRobotDataSource implements RobotDataSource {
     return {
       sceneName: this.device.name, bounds: { width: gridSize, height: gridSize }, obstacles: [],
       tfEdges: this.frames.getEdges(now, aligned), occupancyGrids: this.grids, pointClouds: clouds, paths, markers,
-      localPath: this.a2w ? paths[A2W_TOPICS.scan] ?? EMPTY_PATH : EMPTY_PATH,
+      localPath: this.a2w ? paths[A2W_TOPICS.scan] ?? EMPTY_PATH
+        : this.simulation ? paths[GO2_SIM_TOPICS.scanPath] ?? EMPTY_PATH : EMPTY_PATH,
     };
   }
 
@@ -610,7 +767,7 @@ export class LiveRobotDataSource implements RobotDataSource {
           const client = this.client;
           if (client) this.teleop?.attach(client);
           this.setStatus('connected', `${this.gatewayName} · ${protocol}`);
-          if (this.a2w) this.refreshTopics();
+          if (this.a2w || this.simulation) this.refreshTopics();
           this.ensureMaps();
         },
         closed: (reason: string, retry: boolean) => {
@@ -623,7 +780,7 @@ export class LiveRobotDataSource implements RobotDataSource {
           if (generation === this.generation) this.onMessage(ch, payload, timestamp);
         },
         serverTime: (timestampNs: bigint) => {
-          if (generation !== this.generation || !this.a2w || timestampNs <= 0n) return;
+          if (generation !== this.generation || (!this.a2w && !this.simulation) || timestampNs <= 0n) return;
           this.updateRobotClock(timestampNs, performance.now(), 'server_time');
           if (this.lastGoalBlockReason === 'waiting_clock') this.refreshTopics();
         },
@@ -786,6 +943,8 @@ export class LiveRobotDataSource implements RobotDataSource {
               this.resetScene({ preserveStaticTf: true, preserveGrids: true });
             }
             this.simClockStamp = stamp;
+            this.updateRobotClock(stamp, now, 'server_time');
+            if (this.lastGoalBlockReason === 'waiting_clock') this.refreshTopics();
           }
           summary = clockMessage;
           break;
@@ -1183,7 +1342,7 @@ export class LiveRobotDataSource implements RobotDataSource {
       const sceneDataRetained = Boolean(this.grids[name]) || Boolean(markers && this.activeMarkers(markers, now).length > 0);
       const expired = this.a2w && name === A2W_TOPICS.scan && this.localExpiresAt > 0 ?
         now >= this.localExpiresAt : !sceneDataRetained && !this.staticTopics.has(name) &&
-        (this.simulation || messageType !== PATH_TYPE) && elapsed > this.config.streamTimeoutMs;
+        ((this.simulation && name !== GO2_SIM_TOPICS.pctPath) || messageType !== PATH_TYPE) && elapsed > this.config.streamTimeoutMs;
       const mismatch = channel && !this.isSceneCompatible(channel);
       return {
         name, messageType, advertised: channel !== undefined, frameId: sample?.frameId,
@@ -1195,7 +1354,7 @@ export class LiveRobotDataSource implements RobotDataSource {
     });
     next.push(...this.mapTopics);
     const frameSignature = this.frameSignature(now);
-    const goalBlockReason = this.a2w ? this.getGoalPublishAvailability().blockReason : undefined;
+    const goalBlockReason = (this.a2w || this.simulation) ? this.getGoalPublishAvailability().blockReason : undefined;
     if (frameSignature === this.lastFrameSignature && goalBlockReason === this.lastGoalBlockReason &&
       JSON.stringify(next) === JSON.stringify(this.topics)) return;
     this.lastFrameSignature = frameSignature;

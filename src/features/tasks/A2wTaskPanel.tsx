@@ -1,17 +1,27 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import * as Switch from '@radix-ui/react-switch';
-import { MapPin, PanelRightClose, RefreshCw, Route, Send, Trash2 } from 'lucide-react';
+import { Check, MapPin, PanelRightClose, RefreshCw, RotateCcw, Route, Send, Trash2 } from 'lucide-react';
 import { useUiStore } from '@/app/uiStore';
 import {
-  A2W_PLANNER_SERVERS, type PlannerOverlayStatus, type PlannerServerId,
+  A2W_PLANNER_SERVERS, type PlannerGroupSpec, type PlannerOverlayStatus, type PlannerServerId,
 } from '@/config/a2wPlannerConfig';
-import { A2W_LIVE_CONFIG, A2W_TOPICS } from '@/config/unitreeA2wConfig';
-import type { GoalPickSource, GoalPublishAvailability, RosParamScalar } from '@/data/contracts';
+import {
+  GO2_SIM_SCAN_GROUPS, GO2_SIM_SCAN_OVERLAYS, GO2_SIM_SCAN_PARAM_SPECS,
+} from '@/config/go2SimPlannerConfig';
+import { LIVE_PROFILES, WORKBENCH_PRESETS } from '@/config/presetRegistry';
+import { A2W_LIVE_CONFIG } from '@/config/unitreeA2wConfig';
+import type {
+  GoalPickSource, GoalPublishAvailability, LiveProfileId, PlannerParameterUpdateResult, RosParamMap, RosParamScalar,
+} from '@/data/contracts';
 import { useDataSource } from '@/data/useDataSource';
 
 export interface PlannerInspectorActions {
   onPlannerSelection: (id: PlannerServerId, selected: boolean) => void;
   onPlannerRefresh: (id: PlannerServerId) => void;
+  onPlannerApply?: (
+    id: PlannerServerId,
+    updates: Readonly<Record<string, RosParamScalar>>,
+  ) => Promise<PlannerParameterUpdateResult | null>;
 }
 
 const SERVER_NAMES = { pct: 'PCT Planner', scan: 'SCAN Planner' } as const;
@@ -32,7 +42,7 @@ const DEFAULT_AVAILABILITY: GoalPublishAvailability = {
   ready: false,
   gatewaySupported: false,
   blockReason: 'unsupported_gateway',
-  reason: '当前连接不支持 A2W 目标点下发',
+  reason: '当前连接不支持目标点下发',
   frameId: A2W_LIVE_CONFIG.goalFrameId,
   topic: A2W_LIVE_CONFIG.goalTopic,
 };
@@ -103,21 +113,30 @@ function A2wGoalCard({ connected }: { connected: boolean }) {
     }, [source]),
     useCallback(() => {
       const next = source.getGoalPublishAvailability?.() ?? DEFAULT_AVAILABILITY;
-      return JSON.stringify(next);
+      // Exclude continuously drifting cooldownRemainingMs so useSyncExternalStore gets a stable snapshot.
+      return JSON.stringify({
+        ready: next.ready,
+        gatewaySupported: next.gatewaySupported,
+        blockReason: next.blockReason,
+        reason: next.reason,
+        frameId: next.frameId,
+        topic: next.topic,
+      });
     }, [source]),
   );
 
   const availability = useMemo<GoalPublishAvailability>(() => {
     void cooldownTick;
-    return source.getGoalPublishAvailability?.() ?? JSON.parse(availabilityKey) as GoalPublishAvailability;
-  }, [source, availabilityKey, cooldownTick]);
+    return JSON.parse(availabilityKey) as GoalPublishAvailability;
+  }, [availabilityKey, cooldownTick]);
 
   useEffect(() => {
     if (availability.blockReason !== 'cooldown') return undefined;
-    const waitMs = Math.max(50, (availability.cooldownRemainingMs ?? A2W_LIVE_CONFIG.goalCooldownMs) + 20);
+    const remainingMs = source.getGoalPublishAvailability?.().cooldownRemainingMs ?? A2W_LIVE_CONFIG.goalCooldownMs;
+    const waitMs = Math.max(50, remainingMs + 20);
     const timer = setTimeout(() => setCooldownTick((n) => n + 1), waitMs);
     return () => clearTimeout(timer);
-  }, [availability.blockReason, availability.cooldownRemainingMs]);
+  }, [availability.blockReason, source]);
 
   const navInterrupted = availability.blockReason === 'teleop_active' || availability.blockReason === 'static_nav_preempted';
   useEffect(() => {
@@ -170,7 +189,7 @@ function A2wGoalCard({ connected }: { connected: boolean }) {
   };
 
   return (
-    <section className="wb-card wb-goal-card" aria-label="A2W 导航目标下发">
+    <section className="wb-card wb-goal-card" aria-label="导航目标下发">
       <div className="wb-kv-row">
         <span className="wb-panel-title">
           <MapPin size={15} color="var(--color-ros-global-path)" />
@@ -205,7 +224,7 @@ function A2wGoalCard({ connected }: { connected: boolean }) {
         className="wb-btn"
         data-active={activeTool === 'pick_goal'}
         disabled={!connected}
-        title={connected ? '在 3D/2D 视图左键单击点云拾取目标' : '请先连接 A2W 网关'}
+        title={connected ? '在 3D/2D 视图左键单击点云拾取目标' : '请先连接支持目标点下发的网关'}
         onClick={() => setActiveTool(activeTool === 'pick_goal' ? 'pan' : 'pick_goal')}
       >
         <MapPin size={14} />
@@ -314,22 +333,247 @@ function A2wGoalCard({ connected }: { connected: boolean }) {
   );
 }
 
-function PlannerCard({ id, connected, onPlannerSelection, onPlannerRefresh }:
-  PlannerInspectorActions & { id: PlannerServerId; connected: boolean }) {
+interface UnifiedParamSpec {
+  key: string;
+  label: string;
+  group: string;
+  valueType: 'number' | 'boolean' | 'string';
+  readonly?: boolean;
+  rebuildsMap?: boolean;
+  step?: number;
+  unit?: string;
+}
+
+function PlannerParamGroups({
+  serverId,
+  connected,
+  groups,
+  specs,
+  values,
+  onApply,
+}: {
+  serverId: PlannerServerId;
+  connected: boolean;
+  groups: readonly PlannerGroupSpec[];
+  specs: readonly UnifiedParamSpec[];
+  values: RosParamMap;
+  onApply?: PlannerInspectorActions['onPlannerApply'];
+}) {
+  const [drafts, setDrafts] = useState<Record<string, string | boolean>>({});
+  const [applying, setApplying] = useState(false);
+  const [feedback, setFeedback] = useState<{ tone: 'info' | 'warning' | 'danger'; text: string } | null>(null);
+
+  const specByKey = useMemo(() => new Map(specs.map((spec) => [spec.key, spec])), [specs]);
+
+  useEffect(() => {
+    setDrafts((current) => {
+      const next: Record<string, string | boolean> = {};
+      for (const [key, raw] of Object.entries(current)) {
+        const live = values[key];
+        if (typeof raw === 'boolean') {
+          if (live === raw) continue;
+        } else {
+          const parsed = Number(raw);
+          if (typeof live === 'number' && Number.isFinite(parsed) && Math.abs(parsed - live) <= 1e-6) continue;
+        }
+        next[key] = raw;
+      }
+      return Object.keys(next).length === Object.keys(current).length ? current : next;
+    });
+  }, [values]);
+
+  const dirtyKeys = Object.keys(drafts);
+  const hasMapChange = dirtyKeys.some((key) => specByKey.get(key)?.rebuildsMap);
+
+  const handleApply = async () => {
+    if (!onApply || dirtyKeys.length === 0 || applying) return;
+    const updates: Record<string, RosParamScalar> = {};
+    for (const key of dirtyKeys) {
+      const spec = specByKey.get(key);
+      const raw = drafts[key];
+      if (!spec || spec.readonly) {
+        setFeedback({ tone: 'danger', text: `${spec?.label ?? key} 为只读参数` });
+        return;
+      }
+      if (typeof raw === 'boolean') {
+        updates[key] = raw;
+      } else {
+        const num = Number(raw);
+        if (raw.trim() === '' || !Number.isFinite(num)) {
+          setFeedback({ tone: 'danger', text: `${spec.label} 输入无效，请输入有效数值` });
+          return;
+        }
+        updates[key] = num;
+      }
+    }
+    setApplying(true);
+    setFeedback(null);
+    try {
+      const outcome = await onApply(serverId, updates);
+      if (!outcome) {
+        setFeedback({ tone: 'danger', text: '当前连接不支持在线修改规划器参数' });
+        return;
+      }
+      setDrafts((current) => {
+        const next = { ...current };
+        for (const key of outcome.appliedKeys) delete next[key];
+        return next;
+      });
+      setFeedback({
+        tone: outcome.rejectedKeys.length === 0 ? 'info' : outcome.appliedKeys.length > 0 ? 'warning' : 'danger',
+        text: outcome.message ?? `已应用 ${outcome.appliedKeys.length} 项参数`,
+      });
+    } catch (error) {
+      setFeedback({
+        tone: 'danger',
+        text: error instanceof Error ? error.message : '参数应用失败',
+      });
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const renderParam = (spec: UnifiedParamSpec) => {
+    const liveValue = values[spec.key];
+    if (liveValue === undefined) return null;
+    if (spec.readonly || spec.valueType === 'string') {
+      return (
+        <div className="wb-planner-param-row" key={spec.key} title={spec.key}>
+          <span className="wb-planner-param-label">{spec.label}</span>
+          <span className="wb-mono wb-hint">
+            {formatParameter(liveValue)}{spec.unit ? ` ${spec.unit}` : ''}
+          </span>
+        </div>
+      );
+    }
+    const dirty = Object.hasOwn(drafts, spec.key);
+    const inputId = `planner-param-${serverId}-${spec.key}`;
+    if (spec.valueType === 'boolean' && typeof liveValue === 'boolean') {
+      const checked = dirty && typeof drafts[spec.key] === 'boolean' ? Boolean(drafts[spec.key]) : liveValue;
+      return (
+        <div className="wb-planner-param-row" key={spec.key} title={spec.key} data-dirty={dirty || undefined}>
+          <label className="wb-planner-param-label" htmlFor={inputId}>{spec.label}</label>
+          <input
+            id={inputId}
+            type="checkbox"
+            checked={checked}
+            disabled={!connected || applying}
+            style={{ justifySelf: 'end' }}
+            onChange={(event) => {
+              const nextVal = event.target.checked;
+              setFeedback(null);
+              setDrafts((current) => {
+                const next = { ...current };
+                if (nextVal === liveValue) delete next[spec.key];
+                else next[spec.key] = nextVal;
+                return next;
+              });
+            }}
+          />
+        </div>
+      );
+    }
+    const displayValue = dirty ? String(drafts[spec.key]) : String(liveValue);
+    return (
+      <div className="wb-planner-param-row" key={spec.key} title={spec.key} data-dirty={dirty || undefined}>
+        <label className="wb-planner-param-label" htmlFor={inputId}>
+          {spec.label}
+          {spec.unit && <small className="wb-hint"> ({spec.unit})</small>}
+        </label>
+        <input
+          id={inputId}
+          type="number"
+          step={spec.step ?? 'any'}
+          className="wb-input wb-input-mono wb-planner-param-input"
+          value={displayValue}
+          disabled={!connected || applying}
+          onChange={(event) => {
+            const raw = event.target.value;
+            setFeedback(null);
+            setDrafts((current) => {
+              const next = { ...current };
+              const parsed = Number(raw);
+              if (raw.trim() !== '' && typeof liveValue === 'number' && Number.isFinite(parsed) && Math.abs(parsed - liveValue) <= 1e-6) {
+                delete next[spec.key];
+              } else {
+                next[spec.key] = raw;
+              }
+              return next;
+            });
+          }}
+        />
+      </div>
+    );
+  };
+
+  return (
+    <div className="wb-planner-groups">
+      {groups.map((group) => {
+        const items = specs.filter((spec) => spec.group === group.id && values[spec.key] !== undefined);
+        if (items.length === 0) return null;
+        return (
+          <details className="wb-planner-group" key={group.id} open={group.defaultOpen}>
+            <summary>{group.label}</summary>
+            {group.description && <div className="wb-hint">{group.description}</div>}
+            <div className="wb-planner-param-list">{items.map(renderParam)}</div>
+          </details>
+        );
+      })}
+      {dirtyKeys.length > 0 && (
+        <div className="wb-planner-apply-bar">
+          {hasMapChange && (
+            <div className="wb-hint">包含局部地图参数，应用后将原地重建局部地图</div>
+          )}
+          <div className="wb-goal-actions">
+            <button
+              type="button"
+              className="wb-btn wb-btn-sm wb-btn-primary"
+              disabled={!connected || applying || !onApply}
+              onClick={() => void handleApply()}
+            >
+              <Check size={13} />
+              {applying ? '应用中…' : `应用修改 (${dirtyKeys.length})`}
+            </button>
+            <button
+              type="button"
+              className="wb-btn wb-btn-sm"
+              disabled={applying}
+              onClick={() => { setDrafts({}); setFeedback(null); }}
+            >
+              <RotateCcw size={13} />
+              撤销
+            </button>
+          </div>
+        </div>
+      )}
+      {feedback && (
+        <div className="wb-goal-feedback" data-tone={feedback.tone} role="status">
+          {feedback.text}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PlannerCard({ id, profileId, connected, onPlannerSelection, onPlannerRefresh, onPlannerApply }:
+  PlannerInspectorActions & { id: PlannerServerId; profileId: LiveProfileId; connected: boolean }) {
   const { selected, draw, visible, loading, result, error } = useUiStore((s) => s.plannerInspector[id]);
   const statuses = useUiStore((s) => s.plannerOverlayStatuses);
   const update = useUiStore((s) => s.updatePlannerInspector);
+  const go2ScanMode = profileId === 'go2_sim' && id === 'scan';
   const spec = A2W_PLANNER_SERVERS[id];
+  const overlays = go2ScanMode ? GO2_SIM_SCAN_OVERLAYS : spec.overlays;
+  const groups: readonly PlannerGroupSpec[] = go2ScanMode ? GO2_SIM_SCAN_GROUPS : spec.groups;
+  const paramSpecs: readonly UnifiedParamSpec[] = go2ScanMode
+    ? GO2_SIM_SCAN_PARAM_SPECS.map((item) => ({ ...item, valueType: item.readonly && typeof result?.values[item.key] !== 'number' ? 'string' : 'number' }))
+    : spec.parameters;
   const name = SERVER_NAMES[id];
   const fieldLabel = id === 'pct' ? 'Planner Server' : 'Controller Server';
-  const fields = spec.parameters.flatMap(({ key, label }) => {
-    const value = result?.values[key];
-    return value === undefined ? [] : [{ key, label, value: formatParameter(value) }];
-  });
+  const fieldsCount = paramSpecs.filter(({ key }) => result?.values[key] !== undefined).length;
   const failures = Object.entries(result?.unavailableNodes ?? {});
-  const queryStatus = !connected ? '等待 A2W 网关连接'
+  const queryStatus = !connected ? '等待网关连接'
     : loading ? '查询中…'
-      : error || (result ? `已读取 ${fields.length} 项参数` : selected ? '点击刷新以查询参数' : '');
+      : error || (result ? `已读取 ${fieldsCount} 项参数` : selected ? '点击刷新以查询参数' : '');
 
   return (
     <section className="wb-card wb-planner-card">
@@ -357,7 +601,7 @@ function PlannerCard({ id, connected, onPlannerSelection, onPlannerRefresh }:
       {failures.map(([node, issue]) => <div className="wb-hint" key={node}>{node} · {NODE_STATUS[issue]}</div>)}
       {selected && (
         <div className="wb-planner-options">
-          {spec.overlays.map(({ id: overlay, label, color, defaultVisible }) => {
+          {overlays.map(({ id: overlay, label, color, defaultVisible }) => {
             const checked = visible[overlay] ?? defaultVisible;
             const status = statuses[overlay];
             return (
@@ -373,26 +617,24 @@ function PlannerCard({ id, connected, onPlannerSelection, onPlannerRefresh }:
           })}
         </div>
       )}
-      {fields.length > 0 && (
-        <details className="wb-planner-values" open>
-          <summary>关键 ROS 参数</summary>
-          <dl>
-            {fields.map(({ key, label, value }) => (
-              <div className="wb-planner-value" key={key} title={key}>
-                <dt>{label}</dt>
-                <dd className="wb-mono">{value}</dd>
-              </div>
-            ))}
-          </dl>
-        </details>
+      {fieldsCount > 0 && result && (
+        <PlannerParamGroups
+          serverId={id}
+          connected={connected}
+          groups={groups}
+          specs={paramSpecs}
+          values={result.values}
+          onApply={onPlannerApply}
+        />
       )}
     </section>
   );
 }
 
-function NavigationStatus() {
+function NavigationStatus({ profileId }: { profileId: LiveProfileId }) {
   const source = useDataSource();
   const fixedFrame = useUiStore((s) => s.fixedFrame);
+  const { globalPathTopic, localPathTopic } = LIVE_PROFILES[profileId];
   const status = useSyncExternalStore(
     useCallback((notify) => {
       const unsubscribe = source.subscribeTopics?.(notify);
@@ -405,8 +647,8 @@ function NavigationStatus() {
       const alignment = mapPose.status === 'ok'
         ? `地图位姿 · ${mapPose.pose.frameId} ← ${mapPose.pose.childFrameId}` : mapPose.note;
       const pathStatus = (topic: string) => paths[topic]?.points.length ? '在线' : '等待数据';
-      return `${alignment}\n全局路径 ${pathStatus(A2W_TOPICS.pct)} · 局部路径 ${pathStatus(A2W_TOPICS.scan)}`;
-    }, [source]),
+      return `${alignment}\n全局路径 ${pathStatus(globalPathTopic)} · 局部路径 ${pathStatus(localPathTopic)}`;
+    }, [source, globalPathTopic, localPathTopic]),
   );
   return (
     <div className="wb-hint wb-planner-navigation">
@@ -416,8 +658,9 @@ function NavigationStatus() {
   );
 }
 
-export function A2wTaskPanel(actions: PlannerInspectorActions) {
+export function LiveTaskPanel(actions: PlannerInspectorActions) {
   const source = useDataSource();
+  const presetId = useUiStore((s) => s.presetId);
   const tier = useUiStore((s) => s.layoutTier);
   const setDrawer = useUiStore((s) => s.setActiveDrawer);
   const setOpen = useUiStore((s) => s.setTaskPanelOpen);
@@ -425,6 +668,8 @@ export function A2wTaskPanel(actions: PlannerInspectorActions) {
     useCallback((notify) => source.subscribeStatus(notify), [source]),
     useCallback(() => source.getStatus(), [source]),
   );
+  const profileId = WORKBENCH_PRESETS[presetId].liveProfile ?? source.liveProfile ?? 'a2w';
+  const servers = LIVE_PROFILES[profileId].plannerServers;
   return (
     <section className="wb-panel" aria-label="任务控制栏">
       <div className="wb-panel-header">
@@ -436,10 +681,13 @@ export function A2wTaskPanel(actions: PlannerInspectorActions) {
       </div>
       <div className="wb-panel-body">
         <A2wGoalCard connected={status === 'connected'} />
-        <PlannerCard id="pct" connected={status === 'connected'} {...actions} />
-        <PlannerCard id="scan" connected={status === 'connected'} {...actions} />
-        <NavigationStatus />
+        {servers.map((id) => (
+          <PlannerCard key={id} id={id} profileId={profileId} connected={status === 'connected'} {...actions} />
+        ))}
+        <NavigationStatus profileId={profileId} />
       </div>
     </section>
   );
 }
+
+export const A2wTaskPanel = LiveTaskPanel;

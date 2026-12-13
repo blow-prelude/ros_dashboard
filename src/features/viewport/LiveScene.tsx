@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, type RefObject } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useUiStore } from '@/app/uiStore';
-import { useDataSource } from '@/data/useDataSource';
+import { useDataSource, useNavBaseMapSnapshot } from '@/data/useDataSource';
+import { GO2_SIM_LIVE_CONFIG, GO2_SIM_TOPICS } from '@/config/go2SimConfig';
 import { LIVE_PROFILES } from '@/config/presetRegistry';
 import { SCENE_THEME } from '@/config/themeConfig';
 import { A2W_LIVE_CONFIG, A2W_TOPICS } from '@/config/unitreeA2wConfig';
-import type { LiveProfileId, PointCloudLayerConfig, RobotDataSource, SceneSnapshot } from '@/data/contracts';
+import type { LiveProfileId, PointCloudData, PointCloudLayerConfig, RobotDataSource, SceneSnapshot } from '@/data/contracts';
 import { pickLiveGoalPoint, type PickablePointCloud } from './liveGoalPicking';
 import { LivePointCloud, type PickablePointCloudHandle } from './renderers/LivePointCloud';
 import { LivePath } from './renderers/LivePath';
@@ -25,23 +26,26 @@ interface LiveSceneProps {
 const CLICK_MAX_TRAVEL_PX = 5;
 
 function cloudPickPriority(layer: PointCloudLayerConfig): number {
-  if (layer.id === 'a2w_tomogram' || layer.topic === A2W_TOPICS.tomogram || layer.topic === A2W_TOPICS.tomogramRos) {
+  if (layer.id === 'a2w_tomogram' || layer.topic === A2W_TOPICS.tomogram ||
+      layer.topic === A2W_TOPICS.tomogramRos || layer.topic === GO2_SIM_TOPICS.navLocalTomogram) {
     return 30;
   }
-  if (layer.id === 'a2w_offline_pcd' || layer.topic === A2W_TOPICS.pcd || layer.topic === A2W_TOPICS.pcdRos) {
+  if (layer.id === 'a2w_offline_pcd' || layer.topic === A2W_TOPICS.pcd ||
+      layer.topic === A2W_TOPICS.pcdRos || layer.topic === GO2_SIM_TOPICS.navLocalPcd) {
     return 20;
   }
   return 10;
 }
 
-interface A2wGoalPickerProps {
+interface LiveGoalPickerProps {
+  profileId: LiveProfileId;
   enabled: boolean;
   fixedFrame: string;
   resolve: NonNullable<RobotDataSource['getLiveTransform']>;
   pickRegistry: RefObject<Map<string, PickablePointCloudHandle>>;
 }
 
-function A2wGoalPicker({ enabled, fixedFrame, resolve, pickRegistry }: A2wGoalPickerProps) {
+function LiveGoalPicker({ profileId, enabled, fixedFrame, resolve, pickRegistry }: LiveGoalPickerProps) {
   const source = useDataSource();
   const camera = useThree((s) => s.camera);
   const gl = useThree((s) => s.gl);
@@ -134,12 +138,13 @@ function A2wGoalPicker({ enabled, fixedFrame, resolve, pickRegistry }: A2wGoalPi
         });
       }
 
+      const goalConfig = profileId === 'go2_sim' ? GO2_SIM_LIVE_CONFIG : A2W_LIVE_CONFIG;
       const store = useUiStore.getState();
       const mapPose = source.getTelemetrySnapshot().mapPose;
       const fallbackZ = mapPose.status === 'ok'
         ? mapPose.pose.z
         : (store.a2wGoalDraft?.z ?? 0);
-      const targetFrame = A2W_LIVE_CONFIG.goalFrameId;
+      const targetFrame = goalConfig.goalFrameId;
       const targetFromFixed = fixedFrame === targetFrame ? undefined : resolve(targetFrame, fixedFrame);
 
       const result = pickLiveGoalPoint({
@@ -157,8 +162,8 @@ function A2wGoalPicker({ enabled, fixedFrame, resolve, pickRegistry }: A2wGoalPi
         targetFrame,
         targetFromFixed,
         fallbackZInTarget: fallbackZ,
-        maxHorizontalM: A2W_LIVE_CONFIG.goalMaxHorizontalM,
-        maxVerticalM: A2W_LIVE_CONFIG.goalMaxVerticalM,
+        maxHorizontalM: goalConfig.goalMaxHorizontalM,
+        maxVerticalM: goalConfig.goalMaxVerticalM,
       });
 
       const nowMs = Date.now();
@@ -220,13 +225,14 @@ function A2wGoalPicker({ enabled, fixedFrame, resolve, pickRegistry }: A2wGoalPi
       dom.removeEventListener('pointercancel', onPointerCancel);
       dom.removeEventListener('wheel', cancelGesture);
     };
-  }, [enabled, fixedFrame, resolve, pickRegistry, source, camera, gl]);
+  }, [profileId, enabled, fixedFrame, resolve, pickRegistry, source, camera, gl]);
 
   return null;
 }
 
 export function LiveScene({ profileId, active, connectedProfile }: LiveSceneProps) {
   const source = useDataSource();
+  const navBaseMap = useNavBaseMapSnapshot();
   const layers = useUiStore((state) => state.layers);
   const fixedFrame = useUiStore((state) => state.fixedFrame);
   const activeTool = useUiStore((state) => state.activeTool);
@@ -240,11 +246,31 @@ export function LiveScene({ profileId, active, connectedProfile }: LiveSceneProp
   const resolve = useCallback((target: string, from: string, stamp?: bigint) =>
     connectedProfile ? source.getLiveTransform?.(target, from, stamp) : undefined, [source, connectedProfile]);
 
-  const a2wConnected = profileId === 'a2w' && active && connectedProfile && source.liveProfile === 'a2w';
-  const a2wGoalPicking = a2wConnected && activeTool === 'pick_goal';
+  const liveNavReady = (profileId === 'a2w' || profileId === 'go2_sim') && active && connectedProfile && source.liveProfile === profileId;
+  const goalPicking = liveNavReady && activeTool === 'pick_goal';
 
   useFrame(() => {
-    scene.current = connectedProfile ? source.getSceneSnapshot() : null;
+    const baseSnapshot = connectedProfile ? source.getSceneSnapshot() : null;
+    const localMap = navBaseMap.map;
+    if (profileId === 'go2_sim' && (localMap?.pcd || localMap?.tomogram)) {
+      const pointClouds: Record<string, PointCloudData> = { ...(baseSnapshot?.pointClouds ?? {}) };
+      if (localMap.pcd) pointClouds[GO2_SIM_TOPICS.navLocalPcd] = { ...localMap.pcd.cloud, frameId: 'map' };
+      if (localMap.tomogram) pointClouds[GO2_SIM_TOPICS.navLocalTomogram] = { ...localMap.tomogram.cloud, frameId: 'map' };
+      scene.current = baseSnapshot
+        ? { ...baseSnapshot, pointClouds }
+        : {
+          sceneName: profile.gateway,
+          bounds: { width: config.gridSize, height: config.gridDivisions },
+          obstacles: [],
+          tfEdges: [],
+          occupancyGrids: {},
+          pointClouds,
+          paths: {},
+          localPath: { frameId: '', points: [] },
+        };
+    } else {
+      scene.current = baseSnapshot;
+    }
     epoch.current = source.getLiveSceneEpoch?.() ?? 0;
   }, -2);
 
@@ -252,18 +278,19 @@ export function LiveScene({ profileId, active, connectedProfile }: LiveSceneProp
     <group visible={active}>
       <gridHelper args={[config.gridSize, config.gridDivisions, SCENE_THEME.gridMajor, SCENE_THEME.gridMinor]}
         position={[0, 0, config.gridOffset]} rotation={[Math.PI / 2, 0, 0]} />
-      {a2wConnected && <LivePlannerOverlays scene={scene} fixedFrame={fixedFrame} resolve={resolve} />}
-      {a2wConnected && (
+      {liveNavReady && <LivePlannerOverlays profileId={profileId} scene={scene} fixedFrame={fixedFrame} resolve={resolve} />}
+      {liveNavReady && (
         <LiveGoalMarker
           draft={a2wGoalDraft}
           lastSent={a2wLastSentGoal}
           fixedFrame={fixedFrame}
           resolve={resolve}
-          picking={a2wGoalPicking}
+          picking={goalPicking}
         />
       )}
-      <A2wGoalPicker
-        enabled={a2wGoalPicking}
+      <LiveGoalPicker
+        profileId={profileId}
+        enabled={goalPicking}
         fixedFrame={fixedFrame}
         resolve={resolve}
         pickRegistry={pickRegistry}
@@ -279,7 +306,7 @@ export function LiveScene({ profileId, active, connectedProfile }: LiveSceneProp
                 profile={profile}
                 active={active}
                 epoch={epoch}
-                pickRegistry={profileId === 'a2w' ? pickRegistry : undefined}
+                pickRegistry={profileId === 'a2w' || profileId === 'go2_sim' ? pickRegistry : undefined}
                 pickPriority={cloudPickPriority(layer)}
                 {...props}
               />

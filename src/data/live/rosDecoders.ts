@@ -10,7 +10,7 @@ const MAX_MARKERS_PER_MESSAGE = 512;
 const MAX_GRID_CELLS = 4_194_304;
 const MAX_GRID_DIMENSION = 4096;
 const MARKER_SHAPES: Readonly<Partial<Record<number, SceneMarker['shape']>>> = {
-  4: 'line_strip', 5: 'line_list', 7: 'sphere_list', 8: 'points',
+  2: 'sphere_list', 4: 'line_strip', 5: 'line_list', 7: 'sphere_list', 8: 'points',
 };
 
 export function stampNs(stamp: { sec: number; nanosec: number }): bigint {
@@ -335,21 +335,27 @@ function readSceneMarker(reader: CdrReader, remainingPoints: number, embeddedAss
   const color = [reader.f32(), reader.f32(), reader.f32(), reader.f32()] as const;
   const lifetime = reader.stamp();
   const frame_locked = reader.bool();
+  const isSingleSphere = type === 2;
   const shape = MARKER_SHAPES[type];
   const pointsCount = reader.count(MAX_MARKER_POINTS, 24);
   const points: [number, number, number][] = [];
-  const canDraw = action === 0 && shape !== undefined && pointsCount > 0;
+  const canDraw = action === 0 && shape !== undefined && (isSingleSphere || pointsCount > 0);
   if (canDraw) {
-    if (pointsCount > remainingPoints || !header.frame_id || !rotation ||
+    if ((isSingleSphere ? 1 : pointsCount) > remainingPoints || !header.frame_id || !rotation ||
       !origin.every(Number.isFinite) || !scale.every((value) => Number.isFinite(value) && value >= 0) ||
       !color.every(Number.isFinite) || lifetime.sec < 0 || (shape === 'line_list' && pointsCount % 2 !== 0)) {
       throw new Error('Marker 位置、样式或点数量无效');
     }
-    for (let i = 0; i < pointsCount; i++) {
-      const [x, y, z] = rotate(vector(reader), rotation);
-      const point: [number, number, number] = [x + origin[0], y + origin[1], z + origin[2]];
-      if (!point.every(Number.isFinite)) throw new Error('Marker 坐标无效');
-      points.push(point);
+    if (isSingleSphere) {
+      points.push(origin);
+      if (pointsCount > 0) reader.skip(pointsCount * 24, 8);
+    } else {
+      for (let i = 0; i < pointsCount; i++) {
+        const [x, y, z] = rotate(vector(reader), rotation);
+        const point: [number, number, number] = [x + origin[0], y + origin[1], z + origin[2]];
+        if (!point.every(Number.isFinite)) throw new Error('Marker 坐标无效');
+        points.push(point);
+      }
     }
   } else if (pointsCount > 0) {
     reader.skip(pointsCount * 24, 8);

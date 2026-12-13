@@ -3,7 +3,9 @@ import type { RobotDataSource } from '@/data/contracts';
 import { getManualGatewayConnectionError, getManualGatewayUrl } from '@/data/manualGateway';
 import { MockRobotDataSource } from '@/data/mockSource';
 import { LocalMapSource } from '@/data/maps/localMapSource';
-import { ConnectionTargetContext, DataSourceContext, LocalMapContext, type ConnectionTarget } from '@/data/useDataSource';
+import {
+  ConnectionTargetContext, DataSourceContext, LocalMapContext, NavBaseMapContext, type ConnectionTarget,
+} from '@/data/useDataSource';
 
 export interface DataSourceProviderProps {
   source?: RobotDataSource;
@@ -18,8 +20,10 @@ export function DataSourceProvider({ source, children }: DataSourceProviderProps
   const [connectionError, setConnectionError] = useState('');
   const ownedSource = useRef<RobotDataSource>();
   const [localMaps] = useState(() => new LocalMapSource());
+  const [navBaseMaps] = useState(() => new LocalMapSource());
 
   useEffect(() => () => localMaps.dispose(), [localMaps]);
+  useEffect(() => () => navBaseMaps.dispose(), [navBaseMaps]);
   useEffect(() => () => {
     ownedSource.current?.dispose();
     ownedSource.current = undefined;
@@ -80,7 +84,9 @@ export function DataSourceProvider({ source, children }: DataSourceProviderProps
       error: connectionError,
     }}>
       <DataSourceContext.Provider value={activeSource}>
-        <LocalMapContext.Provider value={localMaps}>{children}</LocalMapContext.Provider>
+        <LocalMapContext.Provider value={localMaps}>
+          <NavBaseMapContext.Provider value={navBaseMaps}>{children}</NavBaseMapContext.Provider>
+        </LocalMapContext.Provider>
       </DataSourceContext.Provider>
     </ConnectionTargetContext.Provider>
   );

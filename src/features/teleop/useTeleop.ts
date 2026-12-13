@@ -2,10 +2,18 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { useUiStore } from '@/app/uiStore';
 import { TELEOP_GATEWAY_CONFIG } from '@/config/teleopGatewayConfig';
 import type {
-  RobotTeleopContract, TeleopActionId, TeleopActionParams, TeleopExtensionAction,
+  RobotTeleopContract, TeleopActionId, TeleopActionParams, TeleopExtensionAction, TeleopSnapshot,
 } from '@/data/contracts';
 import { useDataSource } from '@/data/useDataSource';
 import { computeTeleopTwist, effectiveTeleopLimits, TELEOP_ACTION_SPECS } from './teleopConfig';
+
+const UNAVAILABLE_SNAPSHOT: TeleopSnapshot = {
+  available: false,
+  capabilities: null,
+  state: null,
+  motionReady: false,
+  message: '当前连接未接入键盘遥控',
+};
 
 interface ExtensionRequest {
   action: TeleopExtensionAction;
@@ -21,9 +29,9 @@ function isEditable(target: EventTarget | null): boolean {
     (editable !== null && editable.getAttribute('contenteditable') !== 'false');
 }
 
-export function useTeleopSnapshot(control: RobotTeleopContract | undefined) {
+export function useTeleopSnapshot(control: RobotTeleopContract | undefined): TeleopSnapshot {
   const subscribe = useCallback((notify: () => void) => control?.subscribe(notify) ?? (() => undefined), [control]);
-  const readSnapshot = useCallback(() => control?.getSnapshot() ?? null, [control]);
+  const readSnapshot = useCallback(() => control?.getSnapshot() ?? UNAVAILABLE_SNAPSHOT, [control]);
   return useSyncExternalStore(subscribe, readSnapshot);
 }
 

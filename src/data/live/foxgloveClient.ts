@@ -32,6 +32,20 @@ interface Events {
   report?(reason: string): void;
 }
 
+export type FoxgloveParameterType = 'byte_array' | 'float64' | 'float64_array';
+
+export interface FoxgloveParameter {
+  name: string;
+  value?: unknown;
+  type?: FoxgloveParameterType;
+}
+
+export interface FoxgloveParameterWrite {
+  name: string;
+  value: unknown;
+  type?: FoxgloveParameterType;
+}
+
 interface FoxgloveOptions {
   gatewayName: string;
   handshakeMs: number;
@@ -41,11 +55,17 @@ interface FoxgloveOptions {
 const a2wOptions: FoxgloveOptions = { gatewayName: 'A2W', handshakeMs: A2W_LIVE_CONFIG.websocketHandshakeMs };
 
 const PROTOCOLS = ['foxglove.sdk.v1', 'foxglove.websocket.v1'];
-const UNNEEDED_CAPABILITIES = new Set(['parameters', 'parametersSubscribe', 'services', 'assets']);
+const UNNEEDED_CAPABILITIES = new Set(['services', 'assets']);
 const MAX_FRAME_BYTES = A2W_LIVE_CONFIG.maxCloudBytes + 65_536;
 const MAX_CHANNELS = 512;
 const MAX_SCHEMA_LENGTH = 128 * 1024;
 const ROS_TOPIC_NAME = /^(?:\/[A-Za-z_][A-Za-z0-9_]*)+$/;
+
+interface PendingParameterRequest {
+  resolve: (parameters: FoxgloveParameter[]) => void;
+  reject: (error: Error) => void;
+  cleanup: () => void;
+}
 
 function isChannel(value: unknown): value is FoxgloveChannel {
   if (!value || typeof value !== 'object') return false;
@@ -63,9 +83,12 @@ export class FoxgloveClient {
   private readonly subscriptions = new Map<number, number>();
   private readonly subscriptionChannels = new Map<number, FoxgloveChannel>();
   private readonly clientChannels = new Map<string, number>();
+  private readonly pendingParameterRequests = new Map<string, PendingParameterRequest>();
   private clientPublishReady = false;
+  private parametersReady = false;
   private desired = new Set<string>();
   private nextId = 1;
+  private nextParamRequestId = 1;
   private opened = false;
   private session: string | undefined;
 
@@ -108,6 +131,60 @@ export class FoxgloveClient {
       (socket.readyState === undefined || socket.readyState === 1);
   }
 
+  canQueryParameters(): boolean {
+    const socket = this.socket;
+    return this.opened && this.parametersReady && socket !== undefined &&
+      (socket.readyState === undefined || socket.readyState === 1);
+  }
+
+  getParameters(parameterNames: readonly string[], signal?: AbortSignal): Promise<FoxgloveParameter[]> {
+    if (parameterNames.length === 0) return Promise.resolve([]);
+    return this.sendParameterRequest({ op: 'getParameters', parameterNames: [...parameterNames] }, signal);
+  }
+
+  setParameters(parameters: readonly FoxgloveParameterWrite[], signal?: AbortSignal): Promise<FoxgloveParameter[]> {
+    if (parameters.length === 0) return Promise.resolve([]);
+    return this.sendParameterRequest({ op: 'setParameters', parameters: [...parameters] }, signal);
+  }
+
+  private sendParameterRequest(
+    payload: { op: 'getParameters'; parameterNames: string[] } | { op: 'setParameters'; parameters: FoxgloveParameterWrite[] },
+    signal?: AbortSignal,
+  ): Promise<FoxgloveParameter[]> {
+    const socket = this.socket;
+    if (!socket || !this.canQueryParameters()) {
+      return Promise.reject(new Error(`${this.options.gatewayName} 网关未开启参数读写能力`));
+    }
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error('参数请求已取消'));
+    }
+    const id = `param-${this.nextParamRequestId++}`;
+    return new Promise<FoxgloveParameter[]>((resolve, reject) => {
+      const onAbort = () => {
+        const entry = this.pendingParameterRequests.get(id);
+        if (!entry) return;
+        this.pendingParameterRequests.delete(id);
+        entry.cleanup();
+        reject(signal?.reason instanceof Error ? signal.reason : new Error('参数请求已取消'));
+      };
+      const cleanup = () => {
+        signal?.removeEventListener('abort', onAbort);
+      };
+      this.pendingParameterRequests.set(id, { resolve, reject, cleanup });
+      signal?.addEventListener('abort', onAbort, { once: true });
+      try {
+        socket.send(JSON.stringify({ ...payload, id }));
+      } catch {
+        const entry = this.pendingParameterRequests.get(id);
+        if (entry) {
+          this.pendingParameterRequests.delete(id);
+          entry.cleanup();
+          reject(new Error(`${this.options.gatewayName} 参数请求发送失败`));
+        }
+      }
+    });
+  }
+
   publishClientMessage(topic: string, schemaName: string, payload: Uint8Array, encoding = 'cdr'): boolean {
     const socket = this.socket;
     if (!socket || !this.canClientPublish() || encoding !== 'cdr' || !ROS_TOPIC_NAME.test(topic) || !schemaName.length) return false;
@@ -136,7 +213,13 @@ export class FoxgloveClient {
     this.opened = false;
     this.session = undefined;
     this.clientPublishReady = false;
+    this.parametersReady = false;
     clearTimeout(this.handshakeTimer);
+    for (const entry of this.pendingParameterRequests.values()) {
+      entry.cleanup();
+      entry.reject(new Error(`${this.options.gatewayName} 参数通道已断开`));
+    }
+    this.pendingParameterRequests.clear();
     this.channels.clear();
     this.subscriptions.clear();
     this.subscriptionChannels.clear();
@@ -172,12 +255,12 @@ export class FoxgloveClient {
           this.stop('Foxglove 握手缺少有效能力清单', false);
           return;
         }
-        // Client publishing is always welcome; parameters, services and assets stay out of the web console.
         if (data.capabilities.some((value) => UNNEEDED_CAPABILITIES.has(value))) {
-          this.stop('Foxglove 网关开放了网页不需要的参数、服务或资产能力', false);
+          this.stop('Foxglove 网关开放了网页不需要的服务或资产能力', false);
           return;
         }
         const hasClientPublish = data.capabilities.includes('clientPublish');
+        const hasParameters = data.capabilities.includes('parameters');
         if (!this.socket || !PROTOCOLS.includes(this.socket.protocol)) return;
         clearTimeout(this.handshakeTimer);
         const session = typeof data.sessionId === 'string' ? data.sessionId : undefined;
@@ -187,6 +270,7 @@ export class FoxgloveClient {
         }
         this.clientPublishReady = hasClientPublish && Array.isArray(data.supportedEncodings) &&
           data.supportedEncodings.includes('cdr');
+        this.parametersReady = hasParameters;
         if (this.opened) return;
         this.session = session;
         this.opened = true;
@@ -221,6 +305,28 @@ export class FoxgloveClient {
         if (this.opened) this.events.catalog([...this.channels.values()]);
         this.sync();
         break;
+      case 'parameterValues': {
+        if (typeof data.id !== 'string' || !Array.isArray(data.parameters)) break;
+        const pending = this.pendingParameterRequests.get(data.id);
+        if (!pending) break;
+        this.pendingParameterRequests.delete(data.id);
+        pending.cleanup();
+        const parameters: FoxgloveParameter[] = [];
+        for (const item of data.parameters) {
+          if (!item || typeof item !== 'object') continue;
+          const record = item as Record<string, unknown>;
+          if (typeof record.name !== 'string') continue;
+          const paramType = record.type === 'byte_array' || record.type === 'float64' || record.type === 'float64_array'
+            ? record.type : undefined;
+          parameters.push({
+            name: record.name,
+            ...(record.value !== undefined && { value: record.value }),
+            ...(paramType && { type: paramType }),
+          });
+        }
+        pending.resolve(parameters);
+        break;
+      }
       case 'status':
         if (typeof data.message === 'string') this.events.report?.(data.message.slice(0, 160));
         break;

@@ -381,6 +381,59 @@
   text-align: right;
 }
 
+.wb-planner-groups {
+  display: grid;
+  gap: 6px;
+}
+
+.wb-planner-group {
+  border-top: 1px solid var(--color-border);
+  padding-top: 5px;
+}
+
+.wb-planner-group summary {
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.wb-planner-param-list {
+  display: grid;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.wb-planner-param-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 82px;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.wb-planner-param-row[data-dirty='true'] .wb-planner-param-input {
+  border-color: var(--color-accent);
+}
+
+.wb-planner-param-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wb-planner-param-input {
+  height: 24px;
+  padding: 0 6px;
+  font-size: 11px;
+  text-align: right;
+}
+
+.wb-planner-apply-bar {
+  display: grid;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--color-border);
+}
+
 /* ---------- Buttons, Badges, Inputs, Switches ---------- */
 .wb-btn {
   display: inline-flex;

@@ -1,6 +1,6 @@
-# Go2 / Go2w 仿真建图与本地地图使用指南
+# Go2 / Go2w 仿真建图、导航与本地地图使用指南
 
-ROS Console 可以只读监看 `go2_sim_ws` 的 FAST-LIO2 建图。浏览器本地地图可在演示、仿真或 A2W 会话中使用。只看本地文件时，启动控制台即可。
+ROS Console 可以接入 `go2_sim_ws` 的 FAST-LIO2 建图与 Go2 仿真导航（全局/局部路径查看、TF 监控、目标点下发与 `SCAN Planner` 在线调参）。浏览器本地地图可在演示、仿真或 A2W 会话中使用。只看本地文件时，启动控制台即可。
 
 ## 1. 准备环境
 
@@ -83,6 +83,29 @@ npm run dev -- --host 127.0.0.1
 PGO 的 `map` 视图把 LIO 路径和点云一起变换到当前全局坐标系。需要查看 PGO 导出的优化地图时，加载对应的 PCD。
 
 使用 Go2 时，可以在加载了终端 A 同一套 ROS 环境变量的另一终端运行 `ros2 run teleop_twist_keyboard teleop_twist_keyboard`，将速度发到仿真的 `/cmd_vel`。该命令需要安装 `ros-humble-teleop-twist-keyboard`。使用 Go2w 时，可用 `gui:=true` 启动，并通过仿真项目的高层控制窗口移动机器人。
+
+## 3.5 在浏览器接入 Go2 仿真导航
+
+1. 在终端 A 与终端 B 分别启动仿真与导航栈（关闭仿真侧 RViz），并在终端 C 用 `deploy/go2-sim/foxglove.yaml` 启动 `foxglove_bridge`（已开启 `clientPublish` 与 `parameters`）：
+
+```bash
+# 终端 A（仿真）
+ros2 launch bringup sim.launch.py rviz:=false
+
+# 终端 B（导航栈：FAST-LIO2 + localizer + PCT + SCAN-Planner）
+ros2 launch bringup nav.launch.py rviz:=false
+
+# 终端 C（Foxglove Bridge，同一 ROS_DOMAIN_ID）
+ros2 run foxglove_bridge foxglove_bridge --ros-args --params-file deploy/go2-sim/foxglove.yaml
+```
+
+2. 在控制台顶栏「连接管理」连接「Go2 / Go2w 仿真网关」，随后在左侧「显示图层 → 配置预设」切换到 **「Go2 仿真 · 导航」**（默认固定系 `map`）。
+3. 预设默认包含并开启：
+   - **关键 TF 坐标系**：`map`、`lidar`、`body`
+   - **本地 PCD 底图 / 本地 PCT 层析地图**：展开图层属性可分别独立导入 `.pcd` 与 `.pickle`（不强制同名），与右上角「地图工具」的静态预览完全隔离，直接叠在 `map` 系中并支持层析切片切换与 3D 表面拾取。
+   - **PCT 全局规划路径**（`/pct_path`）、**SCAN 局部轨迹**（`/plan`）、**PCT 起终点标记**（`/pct_marker`）以及 **FAST-LIO2 实时点云**（`/fastlio2/world_cloud`，默认实时单帧）。
+4. **发布目标点**：在右侧「任务控制 → 导航目标下发」或顶部工具栏点击「导航目标点」，在 3D/2D 视图左键单击点云/地图即可拾取 `map` 系 3D 坐标并下发至 `/clicked_point`（默认两步确认，可按需开启单次「点击即发送」）。
+5. **SCAN Planner 在线调参与 3D 参考叠加**：在右侧「Controller Server」选择 `SCAN Planner (scan_planner)`，即可按 `obstacle / map / planner / optimizer / tracker` 5 组折叠查看与编辑全部 30 个运行期可调参数（含 10 个只读参数），点击「应用修改」批量下发到 `/scan_planner_interactive_node`，并在场景中叠加双圆柱碰撞模型、到达/减速圈与局部地图边界盒。
 
 ## 4. 查看本地地图
 
@@ -182,7 +205,7 @@ ros2 run foxglove_bridge foxglove_bridge --ros-args \
   --params-file deploy/go2-sim/foxglove.yaml -p port:=8877
 ```
 
-切换实际 DDS 域时，仿真或机器人节点、Bridge 与手动记录应使用同一个 Domain。网页直接连接已部署的 Bridge，支持订阅观测与 `clientPublish` 指令发布（不开放参数、服务与资产能力）。
+切换实际 DDS 域时，仿真或机器人节点、Bridge 与手动记录应使用同一个 Domain。网页通过 `deploy/go2-sim/foxglove.yaml` 连接 Bridge 时支持订阅观测、`clientPublish` 指令发布与 `parameters` 参数读写（不开放服务与资产能力）。
 
 ## 9. 自定义显示和话题监控
 

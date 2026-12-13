@@ -90,7 +90,8 @@ export function LiveMarkers({ layer, fixedFrame, scene }: LiveMarkersProps) {
         rendered.delete(id);
       }
       for (const marker of markers) {
-        if (!marker.points.length || rendered.has(marker.id)) continue;
+        const minPoints = marker.shape === 'line_list' || marker.shape === 'line_strip' ? 2 : 1;
+        if (marker.points.length < minPoints || rendered.has(marker.id)) continue;
         const item = makeDrawable(marker);
         item.object.frustumCulled = false;
         item.material.transparent = true;

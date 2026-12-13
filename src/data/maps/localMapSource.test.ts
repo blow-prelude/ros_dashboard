@@ -195,4 +195,28 @@ describe('local map source', () => {
     expect(workers[1].terminate).toHaveBeenCalledOnce();
     expect(source.getSnapshot()).toEqual({ status: 'idle' });
   });
+
+  it('loads and clears individual navigation base map layers without requiring matching filenames', async () => {
+    const { source, workers } = workerHarness();
+    const pcdLoad = source.loadSingleLayer('pcd', file('map.pcd'));
+    workers[0].onmessage!(emit({ pcd: pcdFile }));
+    await expect(pcdLoad).resolves.toBe(true);
+
+    const tomoLoad = source.loadSingleLayer('tomogram', file('office_tomo.pickle'));
+    workers[1].onmessage!(emit({ tomogram: tomogramFile }));
+    await expect(tomoLoad).resolves.toBe(true);
+    expect(source.getSnapshot().map).toMatchObject({ pcd: pcdFile, tomogram: tomogramFile });
+
+    await expect(source.loadSingleLayer('pcd', file('wrong.pickle'))).resolves.toBe(false);
+    expect(source.getSnapshot()).toMatchObject({
+      status: 'error',
+      error: expect.stringContaining('.pcd'),
+      map: { pcd: pcdFile, tomogram: tomogramFile },
+    });
+
+    source.clearLayer('pcd');
+    expect(source.getSnapshot()).toMatchObject({ status: 'ready', map: { tomogram: tomogramFile } });
+    source.clearLayer('tomogram');
+    expect(source.getSnapshot()).toEqual({ status: 'idle' });
+  });
 });

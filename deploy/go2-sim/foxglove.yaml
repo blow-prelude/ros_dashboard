@@ -8,10 +8,10 @@
     sysinfo: false
     include_hidden: false
     publish_client_count: false
-    # Keep the string-array type in Humble while enabling only server time messages.
-    capabilities: ["time"]
-    client_topic_whitelist: ["(?!)"]
-    param_whitelist: ["(?!)"]
+    # Keep the string-array type in Humble while enabling time, clientPublish, and parameters.
+    capabilities: ["time", "clientPublish", "parameters"]
+    client_topic_whitelist: [".*"]
+    param_whitelist: [".*"]
     service_whitelist: ["(?!)"]
     asset_uri_allowlist: ["(?!)"]
     topic_whitelist: [".*"]

@@ -8,9 +8,9 @@
     include_hidden: false
     publish_client_count: false
     # A nonempty string array preserves the parameter type in ROS 2 Humble YAML.
-    capabilities: ["time", "clientPublish"]
+    capabilities: ["time", "clientPublish", "parameters"]
     topic_whitelist: [".*"]
     client_topic_whitelist: [".*"]
-    param_whitelist: ["(?!)"]
+    param_whitelist: [".*"]
     service_whitelist: ["(?!)"]
     asset_uri_allowlist: ["(?!)"]

@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Box,
@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Cloud,
   Compass,
+  FolderOpen,
   Image as ImageIcon,
   Info,
   Layers,
@@ -21,12 +22,14 @@ import {
   DISPLAY_CONFIG_LIMITS, LAYER_ADD_OPTIONS, LAYER_PROPERTY_BOUNDS, ROS_TOPIC_NAME_PATTERN,
   TF_FRAME_NAME_PATTERN, TF_FRAME_SCOPES, type AddableLayerKind,
 } from '@/config/displayConfig';
+import { GO2_SIM_TOPICS } from '@/config/go2SimConfig';
 import { SCENE_THEME } from '@/config/themeConfig';
 import { A2W_TOPICS } from '@/config/unitreeA2wConfig';
 import { PHASE_NOTICES } from '@/config/workbenchConfig';
 import type { LayerConfig, LayerKind, PointCloudLayerConfig, TopicMeta } from '@/data/contracts';
 import {
-  getPersistentSceneTransform, getTfDisplayFrames, useDataSource, useSourceTopics,
+  getPersistentSceneTransform, getTfDisplayFrames, useDataSource, useNavBaseMapSnapshot,
+  useNavBaseMapSource, useSourceTopics, type LocalMapLayer,
 } from '@/data/useDataSource';
 import { isPresetId, LIVE_PROFILES, matchesLivePreset, PRESET_IDS, WORKBENCH_PRESETS } from '@/config/presetRegistry';
 import {
@@ -53,6 +56,70 @@ const LAYER_ICONS: Record<LayerKind, typeof Box> = {
 
 function isDiscoveredName(name: string, pattern: RegExp): boolean {
   return name.length <= DISPLAY_CONFIG_LIMITS.nameLength && pattern.test(name);
+}
+
+function navLocalKind(topic: string): LocalMapLayer | null {
+  if (topic === GO2_SIM_TOPICS.navLocalPcd) return 'pcd';
+  if (topic === GO2_SIM_TOPICS.navLocalTomogram) return 'tomogram';
+  return null;
+}
+
+function NavBaseMapFileSetting({ kind }: { kind: LocalMapLayer }) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const navBaseMaps = useNavBaseMapSource();
+  const snapshot = useNavBaseMapSnapshot();
+  const file = snapshot.map?.[kind];
+  const loading = snapshot.status === 'loading';
+  const ext = kind === 'pcd' ? '.pcd' : '.pickle';
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <input
+        ref={inputRef}
+        type="file"
+        accept={ext}
+        style={{ display: 'none' }}
+        aria-label={`选择导航底图 ${ext} 文件`}
+        onChange={(event) => {
+          const picked = event.target.files?.[0];
+          event.target.value = '';
+          if (picked) void navBaseMaps.loadSingleLayer(kind, picked);
+        }}
+      />
+      <div style={{ display: 'flex', gap: 6 }}>
+        <button
+          type="button"
+          className="wb-btn wb-btn-sm"
+          style={{ flex: 1 }}
+          disabled={loading}
+          onClick={() => inputRef.current?.click()}
+        >
+          <FolderOpen size={13} aria-hidden="true" />
+          {loading ? '正在解析…' : file ? `替换 ${ext} 文件` : `导入 ${ext} 文件`}
+        </button>
+        {file && (
+          <button
+            type="button"
+            className="wb-btn wb-btn-sm"
+            aria-label={`清空本地${kind === 'pcd' ? 'PCD' : 'PCT'}底图`}
+            disabled={loading}
+            onClick={() => navBaseMaps.clearLayer(kind)}
+          >
+            清空
+          </button>
+        )}
+      </div>
+      {file && (
+        <div className="wb-mono wb-hint" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+          title={file.fileName}>
+          {file.fileName} · {file.cloud.pointCount.toLocaleString()} 点
+        </div>
+      )}
+      {snapshot.status === 'error' && snapshot.error && (
+        <div className="wb-error" role="alert">{snapshot.error}</div>
+      )}
+    </div>
+  );
 }
 
 interface LayerPanelProps {
@@ -89,6 +156,7 @@ function SceneLayers({ embeddedInTab }: LayerPanelProps) {
   const setLayerTopic = useUiStore((state) => state.setLayerTopic);
 
   const topics = useSourceTopics();
+  const navBaseMap = useNavBaseMapSnapshot();
   const scene = source.getSceneSnapshot();
   const demo = source.mode === 'mock' && !profile;
   const availableTopics = demo || sourceMatches ? topics : [];
@@ -126,6 +194,23 @@ function SceneLayers({ embeddedInTab }: LayerPanelProps) {
     if (demo) return evaluateLayerTopicBinding(layer, topics, scene.tfEdges, fixedFrame);
     if (!('topic' in layer)) return { ok: true, message: '' };
     if (!layer.topic) return { ok: false, message: '请选择话题' };
+    const navKind = navLocalKind(layer.topic);
+    if (navKind) {
+      const entry = navBaseMap.map?.[navKind];
+      if (navBaseMap.status === 'loading' && !entry) {
+        return { ok: false, message: '正在解析本地地图…' };
+      }
+      if (!entry) {
+        return {
+          ok: false,
+          message: navBaseMap.status === 'error' && navBaseMap.error ? navBaseMap.error : '未导入本地地图',
+        };
+      }
+      if (sourceMatches && fixedFrame !== 'map' && !source.getLiveTransform?.(fixedFrame, 'map')) {
+        return { ok: false, message: `变换不可用：map → ${fixedFrame}` };
+      }
+      return { ok: true, message: `${entry.fileName} · ${entry.cloud.pointCount.toLocaleString()} 点` };
+    }
     if (!sourceMatches || !profile) {
       return { ok: false, message: profile ? `等待连接 ${profile.gateway}` : '通用预设使用演示数据' };
     }
@@ -228,13 +313,14 @@ function SceneLayers({ embeddedInTab }: LayerPanelProps) {
       }
 
       case 'pointcloud': {
-        const cloud = scene.pointClouds[layer.topic];
+        const navKind = navLocalKind(layer.topic);
+        const cloud = navKind ? navBaseMap.map?.[navKind]?.cloud : scene.pointClouds[layer.topic];
         const slices = cloud?.slices;
         const sliceIndex = slices?.some(({ index }) => index === layer.sliceIndex) ? layer.sliceIndex : undefined;
         const colorMode = layer.colorMode ?? 'flat';
         return (
           <>
-            {topicSetting(layer)}
+            {navKind ? <NavBaseMapFileSetting kind={navKind} /> : topicSetting(layer)}
             <LayerRange label="点尺寸" value={layer.pointSize} format={formatPixels} bounds={LAYER_PROPERTY_BOUNDS.pointSize}
               onChange={(pointSize) => updateLayer(layer.id, { pointSize })} />
             {profile && (
@@ -394,9 +480,11 @@ function SceneLayers({ embeddedInTab }: LayerPanelProps) {
           const Icon = LAYER_ICONS[layer.kind];
           const isSelected = selectedLayerId === layer.id;
           const binding = layerBinding(layer);
+          const navKind = 'topic' in layer ? navLocalKind(layer.topic) : null;
           const subtitle = layer.kind === 'robot_model' ? profile ? '未接入 URDF' : 'demo_rover'
             : layer.kind === 'tf' ? '/tf · /tf_static'
             : layer.kind === 'image_projection' ? '未标定'
+            : navKind ? (navBaseMap.map?.[navKind]?.fileName ?? '未导入本地文件')
             : layer.topic || '未绑定话题';
           return (
             <div key={layer.id} className="wb-layer-item" data-selected={isSelected}>

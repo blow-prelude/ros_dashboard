@@ -13,17 +13,12 @@ interface TeleopPanelProps {
 }
 
 export function TeleopPanel({ embeddedInTab = false }: TeleopPanelProps) {
-  const source = useDataSource();
-  const presetId = useUiStore((state) => state.presetId);
   const sceneView = useUiStore((state) => state.sceneView);
-  const controlsVisible = sceneView !== 'local_map' && Boolean(source.teleop) &&
-    (source.mode !== 'mock' || presetId === 'default');
+  const controlsVisible = sceneView !== 'local_map';
 
   const content = controlsVisible
     ? <MotionControls />
-    : <><p className="wb-hint">当前视图仅供查看，键盘遥控不可用。</p>
-      {source.liveProfile === 'a2w' && <A2wTelemetry />}
-    </>;
+    : <p className="wb-hint">当前处于本地地图静态预览，键盘遥控不可用。</p>;
   const body = <div className="wb-panel-body wb-teleop-body">{content}</div>;
 
   if (embeddedInTab) return body;

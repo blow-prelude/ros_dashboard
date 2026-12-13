@@ -75,6 +75,13 @@ export interface PlannerParameterResult {
   unavailableNodes: Readonly<Record<string, 'not_ready' | 'timeout' | 'error'>>;
 }
 
+export interface PlannerParameterUpdateResult {
+  values: RosParamMap;
+  appliedKeys: readonly string[];
+  rejectedKeys: readonly string[];
+  message?: string;
+}
+
 export interface Pose3D extends Pose2D {
   z: number;
   childFrameId: string;
@@ -575,6 +582,11 @@ export interface RobotDataSource {
   getConnectionMessage?(): string;
   reloadMap?(): void;
   queryParameters?(serverId: 'pct' | 'scan', signal?: AbortSignal): Promise<PlannerParameterResult>;
+  setParameters?(
+    serverId: 'pct' | 'scan',
+    updates: Readonly<Record<string, RosParamScalar>>,
+    signal?: AbortSignal,
+  ): Promise<PlannerParameterUpdateResult>;
   getMapSaveStatus?(signal?: AbortSignal): Promise<MapSaveCapabilityStatus>;
   startMapSave?(request: MapSaveRequest, signal?: AbortSignal): Promise<MapSaveJob>;
   getMapSaveJob?(jobId: string, signal?: AbortSignal): Promise<MapSaveJob>;

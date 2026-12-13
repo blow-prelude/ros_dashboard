@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeMarker, decodePath, decodePointCloud, decodeTf, decodeTwistStamped } from './rosDecoders';
+import { decodeMarker, decodePath, decodePointCloud, decodeSceneMarkers, decodeTf, decodeTwistStamped } from './rosDecoders';
 
 class Fixture {
   readonly buffer = new ArrayBuffer(4096);
@@ -102,6 +102,42 @@ describe('A2W ROS 2 CDR', () => {
     for (const value of [1, 1, 0, 1, 1, 0, 0, 1]) msg.f32(value);
     expect(decodeMarker(msg.done())).toMatchObject({
       path: { points: [[11, 22, 33], [14, 25, 36]], colors: new Float32Array([1, 1, 0, 1, 0, 0]) },
+    });
+  });
+
+  it('decodes single Marker.SPHERE and Marker.LINE_STRIP via decodeSceneMarkers for /pct_marker', () => {
+    const sphere = new Fixture();
+    sphere.header('map'); sphere.string('pct'); sphere.u32(0); sphere.u32(2); sphere.u32(0);
+    sphere.vec(1.5, 2.5, 0.25); sphere.identity(); sphere.vec(0.25, 0.25, 0.25);
+    for (const value of [0, 1, 0, 1]) sphere.f32(value);
+    sphere.u32(0); sphere.u32(0); sphere.u8(0);
+    sphere.u32(0); // points_count = 0 for SPHERE
+    sphere.u32(0); // colors_count = 0
+    sphere.string(''); sphere.string(''); sphere.u8(0);
+    const decodedSphere = decodeSceneMarkers(sphere.done(), false);
+    expect(decodedSphere.updates[0].marker).toMatchObject({
+      id: 'pct/0',
+      frameId: 'map',
+      shape: 'sphere_list',
+      points: [[1.5, 2.5, 0.25]],
+      scale: [0.25, 0.25, 0.25],
+      color: [0, 1, 0, 1],
+    });
+
+    const line = new Fixture();
+    line.header('map'); line.string('pct'); line.u32(2); line.u32(4); line.u32(0);
+    line.vec(0, 0, 0); line.identity(); line.vec(0.05, 0, 0);
+    for (const value of [0, 0, 1, 1]) line.f32(value);
+    line.u32(0); line.u32(0); line.u8(0);
+    line.u32(2); line.vec(0, 0, 0); line.vec(3, 4, 0.5);
+    line.u32(0);
+    line.string(''); line.string(''); line.u8(0);
+    const decodedLine = decodeSceneMarkers(line.done(), false);
+    expect(decodedLine.updates[0].marker).toMatchObject({
+      id: 'pct/2',
+      frameId: 'map',
+      shape: 'line_strip',
+      points: [[0, 0, 0], [3, 4, 0.5]],
     });
   });
 });

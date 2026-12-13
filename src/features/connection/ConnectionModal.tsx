@@ -152,7 +152,7 @@ export function ConnectionModal() {
                   </section>
                 ) : <DemoDevices onConnect={() => setOpen(false)} />}
                 <section className="wb-connection-stack" aria-labelledby="builtin-gateways-heading">
-                  <h3 className="wb-connection-heading" id="builtin-gateways-heading">内置只读网关</h3>
+                  <h3 className="wb-connection-heading" id="builtin-gateways-heading">内置实时网关</h3>
                   <div className="wb-connection-actions wb-connection-actions-start">
                     {BUILT_IN_GATEWAYS.filter((id) => !isLive || id !== currentProfileId).map((id) => (
                       <button key={id} type="button" className="wb-btn" disabled={!connection || connection.loading}
@@ -171,7 +171,7 @@ export function ConnectionModal() {
           <div className="wb-modal-footer">
             {connection?.error ? <span className="wb-error" role="alert">{connection.error}</span> :
               <span className="wb-hint" role={connection?.loading ? 'status' : undefined}>
-                {connection?.loading ? '正在加载网关会话…' : '实时数据由只读网关提供'}
+                {connection?.loading ? '正在加载网关会话…' : '实时数据由 Foxglove WebSocket 网关提供'}
               </span>}
             <div className="wb-connection-actions">
               {isLive && (

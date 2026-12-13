@@ -123,7 +123,7 @@ it.each([
   }
 });
 
-it.each(['parameters', 'parametersSubscribe', 'services', 'assets'])('still rejects the %s capability', (capability) => {
+it.each(['services', 'assets'])('still rejects the %s capability', (capability) => {
   const socket = new TestSocket();
   const opened = vi.fn();
   const closed = vi.fn();
@@ -132,7 +132,7 @@ it.each(['parameters', 'parametersSubscribe', 'services', 'assets'])('still reje
   try {
     socket.message(JSON.stringify({ op: 'serverInfo', capabilities: ['clientPublish', capability], supportedEncodings: ['cdr'] }));
     expect(opened).not.toHaveBeenCalled();
-    expect(closed).toHaveBeenCalledWith(expect.stringContaining('不需要的参数、服务或资产能力'), false);
+    expect(closed).toHaveBeenCalledWith(expect.stringContaining('不需要的服务或资产能力'), false);
     expect(client.canClientPublish()).toBe(false);
   } finally {
     client.dispose();
@@ -199,6 +199,69 @@ it('accepts only fully qualified ROS topic names in the catalog', () => {
     socket.message(JSON.stringify({ op: 'advertise', channels: names.map((topic, id) =>
       ({ id, topic, encoding: 'cdr', schemaName: 'std_msgs/msg/String' })) }));
     expect(catalog.mock.lastCall?.[0].map(({ topic }: { topic: string }) => topic)).toEqual(names.slice(0, 2));
+  } finally {
+    client.dispose();
+  }
+});
+
+it('supports parameters capability uniformly and correlates parameterValues', async () => {
+  const socket = new TestSocket();
+  const opened = vi.fn();
+  const closed = vi.fn();
+  const client = new FoxgloveClient('ws://localhost/api/a2w/ws',
+    { opened, message: vi.fn(), catalog: vi.fn(), closed },
+    () => socket,
+    { gatewayName: 'A2W', handshakeMs: 7000 });
+  try {
+    socket.message(JSON.stringify({
+      op: 'serverInfo',
+      capabilities: ['clientPublish', 'parameters', 'parametersSubscribe', 'time'],
+      supportedEncodings: ['cdr'],
+    }));
+    expect(opened).toHaveBeenCalledOnce();
+    expect(client.canQueryParameters()).toBe(true);
+
+    const getPromise = client.getParameters(['/scan_planner_interactive_node.map.inflate_radius']);
+    expect(socket.sent[0]).toMatchObject({
+      op: 'getParameters',
+      parameterNames: ['/scan_planner_interactive_node.map.inflate_radius'],
+    });
+    const getId = (socket.sent[0] as { id: string }).id;
+    socket.message(JSON.stringify({
+      op: 'parameterValues',
+      id: getId,
+      parameters: [{ name: '/scan_planner_interactive_node.map.inflate_radius', value: 0.4, type: 'float64' }],
+    }));
+    await expect(getPromise).resolves.toEqual([
+      { name: '/scan_planner_interactive_node.map.inflate_radius', value: 0.4, type: 'float64' },
+    ]);
+
+    const setPromise = client.setParameters([
+      { name: '/scan_planner_interactive_node.map.inflate_radius', value: 0.5, type: 'float64' },
+    ]);
+    const setId = (socket.sent[1] as { id: string }).id;
+    expect(socket.sent[1]).toEqual({
+      op: 'setParameters',
+      id: setId,
+      parameters: [{ name: '/scan_planner_interactive_node.map.inflate_radius', value: 0.5, type: 'float64' }],
+    });
+    socket.message(JSON.stringify({
+      op: 'parameterValues',
+      id: setId,
+      parameters: [{ name: '/scan_planner_interactive_node.map.inflate_radius', value: 0.5, type: 'float64' }],
+    }));
+    await expect(setPromise).resolves.toEqual([
+      { name: '/scan_planner_interactive_node.map.inflate_radius', value: 0.5, type: 'float64' },
+    ]);
+
+    const abortController = new AbortController();
+    const aborted = client.getParameters(['/scan_planner_interactive_node.planner.max_vel'], abortController.signal);
+    abortController.abort(new Error('cancelled'));
+    await expect(aborted).rejects.toThrow('cancelled');
+
+    const pendingDispose = client.getParameters(['/scan_planner_interactive_node.planner.max_vel']);
+    client.dispose();
+    await expect(pendingDispose).rejects.toThrow('参数通道已断开');
   } finally {
     client.dispose();
   }

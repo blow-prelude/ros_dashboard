@@ -10,46 +10,41 @@ flowchart LR
         ros["ROS 2 建图或导航节点"]
         bridge["Foxglove Bridge<br/>127.0.0.1:8765"]
         adapter["A2W 单实例运动转接<br/>a2_sport_bridge"]
-        params["规划参数侧车<br/>127.0.0.1:8768"]
         robotFiles["狗端 PCD 和层析图"]
         guard["地图校验脚本"]
         nav["nav_start.sh"]
         ros -->|"点云、TF、路径、实际速度"| bridge
         bridge -->|"/clicked_point"| ros
         bridge <-->|"遥控 4 话题总线"| adapter
-        params -->|"GetParameters"| ros
+        bridge <-->|"parameters 协议"| ros
         robotFiles --> guard
         guard -->|"再次核对通过后启动"| nav
         nav --> ros
     end
     subgraph console["控制台"]
         tunnel["SSH 本地转发<br/>127.0.0.1:8765"]
-        paramsTunnel["SSH 本地转发<br/>127.0.0.1:8768"]
         consoleFiles["data/a2w 下的原始地图"]
         maps["本地地图侧车<br/>127.0.0.1:8767"]
         caddy["Caddy 网关（单账号全权限）<br/>HTTPS 8443"]
         launcher["console_maps.py nav"]
         consoleFiles --> maps
         tunnel --> caddy
-        paramsTunnel --> caddy
         maps --> caddy
         maps -->|"读取当前清单"| launcher
     end
-    bridge <-->|"实时观测与控制经过单条 SSH 隧道"| tunnel
-    params -->|"规划参数经过 SSH 隧道"| paramsTunnel
+    bridge <-->|"实时观测、控制与参数经过单条 SSH 隧道"| tunnel
     maps -.->|"SSH 发送地图契约，校验通过才监听"| guard
     launcher -.->|"SSH 传入当前地图契约"| guard
-    caddy <-->|"WSS 实时数据/控制、HTTPS 地图与参数"| browser["浏览器工作台"]
+    caddy <-->|"WSS 实时数据/控制/参数、HTTPS 地图"| browser["浏览器工作台"]
 ```
 
 | 通道 | 网页入口 | 数据怎么走 |
 |---|---|---|
-| 实时数据与控制 | `wss://localhost:8443/api/a2w/ws` | 狗端 ROS 2 话题与遥控总线 ↔ 单一 Foxglove Bridge（`8765`）↔ 控制台 SSH 转发 ↔ Caddy ↔ 浏览器。支持观测订阅、`/clicked_point` 目标发布与 `/console/teleop/*` 遥控直发。 |
+| 实时数据、控制与参数 | `wss://localhost:8443/api/a2w/ws` | 狗端 ROS 2 话题、遥控总线与节点参数 ↔ 单一 Foxglove Bridge（`8765`）↔ 控制台 SSH 转发 ↔ Caddy ↔ 浏览器。支持观测订阅、`/clicked_point` 目标发布、`/console/teleop/*` 遥控直发及规划器参数读写。 |
 | 离线地图 | `https://localhost:8443/api/a2w/map`，以及其下的 `/pcd`、`/tomogram` | 控制台地图侧车从本机磁盘读取，默认每份最多抽样 30 万点。网页先取 JSON 清单，再下载对应的二进制点数据。请求经 Caddy 转发到控制台 `8767`。 |
-| 规划参数 | `GET /api/a2w/planner-params/pct` 或 `GET /api/a2w/planner-params/scan` | Caddy 通过控制台 SSH 转发端口 `8768` 访问狗端侧车。侧车从对应 ROS 节点按需读取白名单内的参数。 |
 | 地图校验 | 控制台终端的 `console_maps.py serve` 和 `console_maps.py nav` | SSH 远程执行狗端校验脚本，传递文件名、字节数与 SHA-256 的 JSON 契约。默认本地模式的大地图文件通过控制台侧车提供。 |
 
-浏览器统一访问网关的 HTTPS 站点。当前面向局域网内部调试，Caddy 使用单一全权限账号（`A2W_USER`），登录一次即可使用查看、导航目标点、遥控与地图保存全部功能。转发前仍会移除鉴权和 Cookie 请求头。狗端 ROS 节点、Foxglove Bridge 和规划参数侧车使用相同的 ROS Domain 和 Cyclone DDS。 [ROS 2 RMW 配置](https://github.com/ros2/ros2_documentation/blob/humble/source/How-To-Guides/Working-with-multiple-RMW-implementations.rst)
+浏览器统一访问网关的 HTTPS 站点。当前面向局域网内部调试，Caddy 使用单一全权限账号（`A2W_USER`），登录一次即可使用查看、导航目标点、遥控、规划器参数读写与地图保存全部功能。转发前仍会移除鉴权和 Cookie 请求头。狗端 ROS 节点与 Foxglove Bridge 使用相同的 ROS Domain 和 Cyclone DDS。 [ROS 2 RMW 配置](https://github.com/ros2/ros2_documentation/blob/humble/source/How-To-Guides/Working-with-multiple-RMW-implementations.rst)
 
 ## 一、部署狗端配置和校验脚本
 
@@ -62,7 +57,7 @@ export A2W_ROBOT_SSH=unitree@192.168.123.164
 export A2W_ROBOT_WS=/home/unitree/legbot_3D_Nav_ros2
 
 ssh "$A2W_ROBOT_SSH" "mkdir -p -- '$A2W_ROBOT_WS/deploy/a2w'"
-scp deploy/a2w/foxglove.yaml deploy/a2w/a2w_map_contract.py deploy/a2w/planner_params.py \
+scp deploy/a2w/foxglove.yaml deploy/a2w/a2w_map_contract.py \
   "$A2W_ROBOT_SSH:$A2W_ROBOT_WS/deploy/a2w/"
 ```
 
@@ -71,7 +66,7 @@ scp deploy/a2w/foxglove.yaml deploy/a2w/a2w_map_contract.py deploy/a2w/planner_p
 | `A2W_ROBOT_SSH` | SSH 的登录账号与目标地址。转发、复制部署文件和远端校验都使用它。 |
 | `A2W_ROBOT_WS` | **狗端**导航工作区的绝对路径。校验脚本也从这里查找狗端原始地图和 `nav_start.sh`。 |
 | `ssh … mkdir -p -- …` | 在机器狗上创建部署子目录。目录已存在时会继续使用。 |
-| `scp …` | 复制 Foxglove 话题白名单、地图校验脚本和使用 ROS 2 `rclpy` 的规划参数侧车。 |
+| `scp …` | 复制 Foxglove 话题/参数配置与地图校验脚本。 |
 
 ## 二、接通实时 ROS 数据
 
@@ -94,30 +89,19 @@ ros2 run foxglove_bridge foxglove_bridge --ros-args \
 | 两个 `source` | 先加载 ROS 2 Humble，再加载导航工作区的安装环境。重定位分支由此提供 `localizer_interfaces` 等消息类型。 |
 | `ROS_DOMAIN_ID=28` | 加入狗端建图或导航栈所在的 DDS 域。现场使用其他域时，填实际值。 |
 | `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp` | 让 Foxglove Bridge 与建图、导航和录包使用同一套 ROS 2 中间件 Cyclone DDS。 |
-| `ros2 run … --ros-args --params-file …` | 启动唯一 Foxglove Bridge 并加载 `deploy/a2w/foxglove.yaml`。它在狗端 `127.0.0.1:8765` 监听，开启 `clientPublish` 与全话题放开，同时承载实时观测、目标点与遥控指令。 |
+| `ros2 run … --ros-args --params-file …` | 启动唯一 Foxglove Bridge 并加载 `deploy/a2w/foxglove.yaml`。它在狗端 `127.0.0.1:8765` 监听，开启 `clientPublish`、`parameters` 与全话题放开，同时承载实时观测、目标点、遥控指令与规划器参数读写。 |
 
 保持终端运行。Bridge 可以先于建图或导航节点启动，话题会在节点开始发布后出现。若在现场切换 RMW，先按现有流程退出旧建图或导航会话、Foxglove、RViz 和 TCP 桥，再用 Cyclone DDS 配置启动。记录现场 Bridge 版本与浏览器协商的 WebSocket 子协议。 [Foxglove Bridge 参数](https://github.com/foxglove/foxglove-sdk/blob/main/ros/src/foxglove_bridge/README.md#configuration)
-
-### 机器狗终端启动规划参数侧车
-
-使用另一个狗端终端，按上节加载导航工作区和同一套 ROS 环境，再运行：
-
-```bash
-python3 -B deploy/a2w/planner_params.py
-```
-
-保持进程运行。侧车在 `127.0.0.1:8768` 监听，可先于导航节点启动。PCT 查询 `/pct_planner`、`/pct_path_mission`，SCAN 查询 `/scan_planner_node`、`/scan_velocity_adapter`。两节点并行读取，每次 HTTP 查询最多等待 3 秒。
 
 ### 控制台终端建立 SSH 隧道
 
 ```bash
 /mnt/c/Windows/System32/OpenSSH/ssh.exe -N -T -o ExitOnForwardFailure=yes \
-  -L 127.0.0.1:8765:127.0.0.1:8765 \
-  -L 127.0.0.1:8768:127.0.0.1:8768 "$A2W_ROBOT_SSH"
+  -L 127.0.0.1:8765:127.0.0.1:8765 "$A2W_ROBOT_SSH"
 ```
 
 - `-N` 只建立转发，`-T` 禁用伪终端。命令持续运行属于正常状态。
-- 两条 `-L` 分别转发 Foxglove 的 `8765` 与规划参数侧车的 `8768`。每条转发左侧为控制台的回环监听，右侧为狗端的回环地址。
+- `-L` 转发 Foxglove 的 `8765`（同时承载实时数据、目标点、遥控与规划器参数）。
 - `ExitOnForwardFailure=yes` 让本地绑定失败时明确报错退出。若端口被占用，先检查是否已有本次使用的实时转发。
 
 ## 三、启动 Caddy 并打开工作台
@@ -145,20 +129,13 @@ caddy run --config deploy/a2w/Caddyfile --adapter caddyfile
 | `A2W_USER` | 单一网页登录账号（与 SSH 登录账号独立），登录后拥有查看、发目标点、遥控与地图保存全部权限。 |
 | `caddy hash-password` 与后面的 `export` | 交互输入登录密码并把哈希交给 Caddy。浏览器登录时使用原密码。 |
 | `caddy validate …` | 检查 Caddyfile 和当前环境变量形成的配置。看到 `Valid configuration` 表示配置有效。 |
-| `caddy run …` | 前台启动网关。它提供网页，并将实时与控制、地图、规划参数与地图保存请求分别代理到 `8765`、`8767`、`8768`、`8769`。 |
+| `caddy run …` | 前台启动网关。它提供网页，并将实时与控制/参数、地图、地图保存请求分别代理到 `8765`、`8767`、`8769`。 |
 
 首次访问时，用 `caddy environ` 找到运行 Caddy 的用户所对应的 `caddy.AppDataDir`，将其中的 `pki/authorities/local/root.crt` 加入浏览器信任。打开 [https://localhost:8443/](https://localhost:8443/)，用刚设置的账号密码登录。在「连接管理」点击连接 A2W 网关后，网页建立唯一同源 WSS 连接。 [Caddy 本地 HTTPS](https://caddyserver.com/docs/automatic-https#local-https) · [Caddy Basic Auth](https://caddyserver.com/docs/caddyfile/directives/basic_auth)
 
 启用地图保存侧车时仅需额外导出内部共享密钥 `MAP_SAVE_TOKEN`（无需单独地图保存账号）。遥控与目标点接入见[九、网页遥控与导航目标](#九网页遥控与导航目标)。
 
-在**控制台**可按需验证参数入口。`curl --user viewer` 会提示输入查看密码。将 `--cacert` 指向上面的 Caddy 根证书。
-
-```bash
-curl -fsS --cacert /path/to/root.crt --user viewer https://localhost:8443/api/a2w/planner-params/pct
-curl -fsS --cacert /path/to/root.crt --user viewer https://localhost:8443/api/a2w/planner-params/scan
-```
-
-响应的 `values` 使用 `/节点名.参数名` 为键，只包含已读取的布尔值、有限数值和字符串。`unavailableNodes` 记录暂未发现服务（`not_ready`）、响应超时（`timeout`）或查询错误（`error`）的节点。其余节点的结果仍会返回。仅在相关模式声明的字段会随实际节点配置出现。导航启动后，可在狗端对照 `ros2 param list /pct_planner`、`ros2 param get /pct_planner tomogram` 和 `ros2 param get /pct_planner plan_timeout` 检查启动值。
+规划器参数直接通过 `8765` 的 Foxglove WebSocket `parameters` 协议读写，无需额外 HTTP 端口或侧车进程。导航启动后，可在狗端对照 `ros2 param list /pct_planner`、`ros2 param get /pct_planner tomogram` 和 `ros2 param get /pct_planner plan_timeout` 检查启动值。
 
 ## 四、查看实时建图
 
@@ -297,7 +274,7 @@ A2W_MAP_SOURCE=ssh python3 -B deploy/a2w/console_maps.py serve
 | 网页可打开，A2W 网关无法连接 | 检查浏览器网络面板的 `/api/a2w/ws`。正常升级状态是 `101`。依次检查控制台实时转发和狗端 Foxglove Bridge，尤其是两端 `8765`。 |
 | 网页可查看，遥控或目标点不可用 | 检查狗端 Bridge 是否使用 `deploy/a2w/foxglove.yaml`（需启用 `clientPublish`），并确认狗端 `./teleop_start.sh` 或带 `--enable-teleop` 的导航已启动、同一 ROS Domain 与 `rmw_cyclonedds_cpp`。 |
 | 网关已连接，点云或 TF 无数据 | 确认相应的建图或导航节点正在发布，Bridge 的 ROS Domain 和 RMW 与它们一致。在狗端加载 ROS 环境，设置 `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp` 后运行 `ros2 topic list`。若 ROS CLI 守护进程仍用旧 RMW，先在相同 ROS Domain 下运行 `ros2 daemon stop` 再查询。 |
-| 规划参数读取失败或只返回部分 | 查阅第三节的两个 HTTPS 入口。`404` 时检查 Caddy 配置版本，`502` 时检查控制台 `8768` 转发与狗端侧车。收到 `not_ready` 时检查导航节点是否启动、两端 ROS Domain 与 RMW 是否一致，再刷新参数。 |
+| 规划参数读取失败或只返回部分 | 确认狗端 Bridge 使用最新 `deploy/a2w/foxglove.yaml`（开启 `parameters` 能力）。收到 `not_ready` 时检查导航节点是否启动、两端 ROS Domain 与 RMW 是否一致，再刷新参数。 |
 | 网页实际速度一直等待或超时 | 先在狗端查看 `/a2/telemetry/velocity`，检查速度参考系配置和 SDK 状态源。狗端有样本时，确认 Foxglove 已加载包含该话题的新白名单并重连网页。 |
 | 侧车报「地图校验未通过」 | 核对两端对应文件名、原始文件内容和狗端工作区路径，检查是否复制了 Git LFS 指针。文件名一致时也应检查内容摘要。 |
 | 侧车正常但地图未出现 | 先从控制台读取 `/api/a2w/map`，确认清单两份地图都有点数。回到网页确认 A2W 已连接，导航预设的地图图层开启，再点「刷新离线地图」。 |

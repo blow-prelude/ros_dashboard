@@ -2,7 +2,7 @@ import { createDefaultLayers } from '@/config/defaultLayers';
 import { A2W_CAMERA_PRESETS, A2W_SCENE } from '@/config/a2wViewportConfig';
 import { LAYER_ADD_OPTIONS } from '@/config/displayConfig';
 import {
-  GO2_SIM_CAMERA_PRESETS, GO2_SIM_DECAY_OPTIONS, GO2_SIM_PRESETS, GO2_SIM_SCENE, GO2_SIM_TOPIC_CHOICES,
+  GO2_SIM_CAMERA_PRESETS, GO2_SIM_DECAY_OPTIONS, GO2_SIM_PRESETS, GO2_SIM_SCENE, GO2_SIM_TOPICS, GO2_SIM_TOPIC_CHOICES,
 } from '@/config/go2SimConfig';
 import { A2W_DECAY_OPTIONS, A2W_PRESETS, A2W_TOPICS, A2W_TOPIC_CHOICES } from '@/config/unitreeA2wConfig';
 import { FIXED_FRAME_OPTIONS } from '@/config/workbenchConfig';
@@ -11,7 +11,7 @@ import type { LayerConfig, LiveProfileId } from '@/data/contracts';
 export const LIVE_PROFILES = {
   a2w: {
     gateway: 'Unitree A2W 网关',
-    badge: '真机 · 只读',
+    badge: '真机 · 实时',
     topicLabel: '真机',
     waiting: '等待真机数据',
     initialPreset: 'a2w_mapping',
@@ -24,10 +24,13 @@ export const LIVE_PROFILES = {
     preserveHistoryDuringStall: false,
     topicChoices: A2W_TOPIC_CHOICES,
     decayOptions: A2W_DECAY_OPTIONS,
+    globalPathTopic: A2W_TOPICS.pct,
+    localPathTopic: A2W_TOPICS.scan,
+    plannerServers: ['pct', 'scan'] as const,
   },
   go2_sim: {
     gateway: 'Go2 / Go2w 仿真网关',
-    badge: '仿真 · 只读',
+    badge: '仿真 · 实时',
     topicLabel: '仿真',
     waiting: '等待仿真数据',
     initialPreset: 'go2_sim_mapping',
@@ -40,10 +43,13 @@ export const LIVE_PROFILES = {
     preserveHistoryDuringStall: GO2_SIM_SCENE.preserveHistoryDuringStall,
     topicChoices: GO2_SIM_TOPIC_CHOICES,
     decayOptions: GO2_SIM_DECAY_OPTIONS,
+    globalPathTopic: GO2_SIM_TOPICS.pctPath,
+    localPathTopic: GO2_SIM_TOPICS.scanPath,
+    plannerServers: ['scan'] as const,
   },
   generic: {
     gateway: 'ROS 2 网关',
-    badge: 'ROS 2 · 只读',
+    badge: 'ROS 2 · 实时',
     topicLabel: 'ROS 2',
     waiting: '等待 ROS 2 数据',
     initialPreset: 'custom',
@@ -56,6 +62,9 @@ export const LIVE_PROFILES = {
     preserveHistoryDuringStall: false,
     topicChoices: {} as Readonly<Record<string, readonly string[]>>,
     decayOptions: [],
+    globalPathTopic: '/plan',
+    localPathTopic: '/local_plan',
+    plannerServers: [] as const,
   },
 } as const;
 
@@ -70,6 +79,7 @@ export const WORKBENCH_PRESETS = {
   a2w_mapping: { ...A2W_PRESETS.a2w_mapping, liveProfile: 'a2w' as const },
   a2w_navigation: { ...A2W_PRESETS.a2w_navigation, liveProfile: 'a2w' as const },
   go2_sim_mapping: { ...GO2_SIM_PRESETS.go2_sim_mapping, liveProfile: 'go2_sim' as const },
+  go2_sim_navigation: { ...GO2_SIM_PRESETS.go2_sim_navigation, liveProfile: 'go2_sim' as const },
   custom: {
     label: '自定义 ROS 2',
     fixedFrame: 'map',

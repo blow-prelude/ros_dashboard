@@ -1,3 +1,4 @@
+import { GO2_SIM_TOPICS } from '@/config/go2SimConfig';
 import { A2W_TOPICS } from '@/config/unitreeA2wConfig';
 import {
   DISPLAY_CONFIG_FILE, DISPLAY_CONFIG_LIMITS, LAYER_ADD_OPTIONS, LAYER_PROPERTY_BOUNDS, ROS_TOPIC_NAME_PATTERN,
@@ -16,7 +17,12 @@ export type DisplayImportResult = { ok: true } | { ok: false; message: string };
 
 const { axisLength, lineWidth, opacity, pointSize } = LAYER_PROPERTY_BOUNDS;
 const colors = ['flat', 'axis_z', 'intensity', 'traversability'] as const;
-const assetTopics = [A2W_TOPICS.pcd, A2W_TOPICS.tomogram];
+const assetTopics = [
+  A2W_TOPICS.pcd,
+  A2W_TOPICS.tomogram,
+  GO2_SIM_TOPICS.navLocalPcd,
+  GO2_SIM_TOPICS.navLocalTomogram,
+];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

@@ -26,7 +26,8 @@ export function AppShell() {
   useEffect(() => {
     const matches = source.mode === 'mock' || matchesLivePreset(source.liveProfile, presetProfile);
     const topics = matches
-      ? [...new Set(layers.flatMap((layer) => layer.visible && 'topic' in layer && layer.topic ? [layer.topic] : []))]
+      ? [...new Set(layers.flatMap((layer) =>
+        layer.visible && 'topic' in layer && layer.topic && !layer.topic.startsWith('local://') ? [layer.topic] : []))]
       : [];
     source.setLayerTopics?.(topics);
   }, [source, layers, presetProfile]);

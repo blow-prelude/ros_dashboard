@@ -12,43 +12,16 @@ import {
 } from 'lucide-react';
 import { useUiStore } from '@/app/uiStore';
 import { MAPPING_MODE_CATALOG, PHASE_NOTICES } from '@/config/workbenchConfig';
-import { WORKBENCH_PRESETS } from '@/config/presetRegistry';
 import { useDataSource } from '@/data/useDataSource';
 import { useDeviceStatus } from '@/features/connection/useDeviceStatus';
 import { degToRad, radToDeg } from '@/features/viewport/rosMath';
-import { A2wTaskPanel, type PlannerInspectorActions } from './A2wTaskPanel';
+import { LiveTaskPanel, type PlannerInspectorActions } from './A2wTaskPanel';
 
 export function TaskPanel(actions: PlannerInspectorActions) {
   const source = useDataSource();
   const presetId = useUiStore((s) => s.presetId);
-  if (source.liveProfile === 'a2w' && WORKBENCH_PRESETS[presetId].liveProfile === 'a2w') {
-    return <A2wTaskPanel {...actions} />;
-  }
-  if (source.mode === 'live' || presetId !== 'default') return <ReadOnlyTaskPanel />;
-  return <DemoTaskPanel />;
-}
-
-function ReadOnlyTaskPanel() {
-  const source = useDataSource();
-  const layoutTier = useUiStore((s) => s.layoutTier);
-  const setTaskPanelOpen = useUiStore((s) => s.setTaskPanelOpen);
-  const setActiveDrawer = useUiStore((s) => s.setActiveDrawer);
-  return (
-    <section className="wb-panel" aria-label="任务控制栏">
-      <div className="wb-panel-header">
-        <span className="wb-panel-title"><Route size={16} />任务控制</span>
-        <button type="button" className="wb-icon-btn" aria-label="收起任务控制栏"
-          onClick={() => layoutTier === 'narrow' ? setActiveDrawer('none') : setTaskPanelOpen(false)}>
-          <PanelRightClose size={15} />
-        </button>
-      </div>
-      <div className="wb-panel-body">
-        <p className="wb-hint">{source.liveProfile === 'go2_sim'
-          ? '仿真会话只读。建图和运动控制由仿真工作空间执行。'
-          : '只读会话仅显示图层。建图、初始位姿与导航控制由机器人端执行。'}</p>
-      </div>
-    </section>
-  );
+  if (source.mode === 'mock' && presetId === 'default') return <DemoTaskPanel />;
+  return <LiveTaskPanel {...actions} />;
 }
 
 function DemoTaskPanel() {

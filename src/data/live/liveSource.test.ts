@@ -522,25 +522,68 @@ it('uses the static map alignment inverse and expires the pose without new TF fr
   }
 });
 
-it('uses the independent A2W parameter endpoint and cancels a pending request on disconnect', async () => {
+it('queries and updates A2W planner parameters over Foxglove and cancels a pending request on disconnect', async () => {
   const socket = new ReplaySocket();
   const key = '/scan_planner_node.grid_map.double_cylinder_radius';
-  const fetcher = vi.fn<typeof fetch>()
-    .mockResolvedValueOnce(new Response(JSON.stringify({ values: { [key]: 0.22 }, unavailableNodes: {} }), {
-      headers: { 'content-type': 'application/json' },
-    }))
-    .mockImplementationOnce((_url, options) => new Promise((_resolve, reject) => {
-      options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true });
-    }));
-  const source = new LiveRobotDataSource({ socketFactory: () => socket, fetcher });
+  const boolKey = '/scan_velocity_adapter.use_goal_z';
+  const source = new LiveRobotDataSource({ socketFactory: () => socket });
   try {
     source.connect('unitree-a2w');
-    socket.announce();
-    expect(await source.queryParameters('scan')).toEqual({ values: { [key]: 0.22 }, unavailableNodes: {} });
-    expect(fetcher).toHaveBeenCalledWith('/api/a2w/planner-params/scan', expect.objectContaining({ credentials: 'same-origin' }));
+    socket.announce(undefined, { capabilities: ['time', 'clientPublish', 'parameters', 'parametersSubscribe'], supportedEncodings: ['cdr'] });
+
+    const queryPromise = source.queryParameters('scan');
+    const getFrame = socket.sent.find((frame): frame is { op: string; id: string } =>
+      typeof frame === 'object' && frame !== null && 'op' in frame && frame.op === 'getParameters');
+    expect(getFrame).toBeDefined();
+    socket.server({
+      op: 'parameterValues',
+      id: getFrame!.id,
+      parameters: [{ name: key, value: 0.22, type: 'float64' }],
+    });
+    await expect(queryPromise).resolves.toEqual({
+      values: { [key]: 0.22 },
+      unavailableNodes: { '/scan_velocity_adapter': 'not_ready' },
+    });
+
+    const setPromise = source.setParameters('scan', { [key]: 0.3, [boolKey]: true });
+    const setFrame = socket.sent.find((frame): frame is { op: string; id: string; parameters: unknown[] } =>
+      typeof frame === 'object' && frame !== null && 'op' in frame && frame.op === 'setParameters');
+    expect(setFrame?.parameters).toEqual([
+      { name: key, value: 0.3, type: 'float64' },
+      { name: boolKey, value: true },
+    ]);
+    socket.server({
+      op: 'parameterValues',
+      id: setFrame!.id,
+      parameters: [
+        { name: key, value: 0.3, type: 'float64' },
+        { name: boolKey, value: true },
+      ],
+    });
+    await vi.waitFor(() => {
+      const gets = socket.sent.filter((frame): frame is { op: string; id: string } =>
+        typeof frame === 'object' && frame !== null && 'op' in frame && frame.op === 'getParameters');
+      expect(gets.length).toBeGreaterThanOrEqual(2);
+    });
+    const refreshGet = socket.sent.filter((frame): frame is { op: string; id: string } =>
+      typeof frame === 'object' && frame !== null && 'op' in frame && frame.op === 'getParameters').at(-1)!;
+    socket.server({
+      op: 'parameterValues',
+      id: refreshGet.id,
+      parameters: [
+        { name: key, value: 0.3, type: 'float64' },
+        { name: boolKey, value: true },
+      ],
+    });
+    await expect(setPromise).resolves.toMatchObject({
+      appliedKeys: [key, boolKey],
+      rejectedKeys: [],
+      values: { [key]: 0.3, [boolKey]: true },
+    });
+
     const pending = source.queryParameters('pct');
     source.disconnect();
-    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(pending).rejects.toThrow('参数通道已断开');
   } finally {
     source.dispose();
   }
@@ -1093,6 +1136,97 @@ it('uses elapsed browser time to expire Go2 stream health while the ROS clock is
     source.dispose();
     vi.useRealTimers();
     now.mockRestore();
+  }
+});
+
+it('supports Go2 simulation goal publishing and SCAN Planner parameter read/write via Foxglove', async () => {
+  const { source, socket, clock, tf } = simulationReplay();
+  try {
+    source.connect('go2-sim');
+    socket.announce(simChannels, { capabilities: ['time', 'clientPublish', 'parameters'], supportedEncodings: ['cdr'] });
+
+    expect(source.getGoalPublishAvailability()).toMatchObject({
+      ready: false,
+      gatewaySupported: true,
+      blockReason: 'missing_map_frame',
+    });
+
+    tf('map', 'body', 1, 2);
+    expect(source.getGoalPublishAvailability()).toMatchObject({
+      ready: false,
+      blockReason: 'waiting_clock',
+    });
+
+    clock(12);
+    expect(source.getGoalPublishAvailability()).toMatchObject({
+      ready: true,
+      frameId: 'map',
+      topic: '/clicked_point',
+    });
+    expect(source.getTelemetrySnapshot().mapPose).toMatchObject({
+      status: 'ok',
+      pose: { x: 2, y: 0, z: 0, frameId: 'map', childFrameId: 'body' },
+    });
+
+    const receipt = source.publishNavGoal({ x: 3.5, y: -1.2, z: 0.1, frameId: 'map' });
+    expect(receipt).toMatchObject({ ok: true, topic: '/clicked_point' });
+
+    const queryPromise = source.queryParameters('scan');
+    const getFrame = socket.sent.find((frame): frame is { op: string; id: string } =>
+      typeof frame === 'object' && frame !== null && 'op' in frame && frame.op === 'getParameters');
+    expect(getFrame).toBeDefined();
+    socket.server({
+      op: 'parameterValues',
+      id: getFrame!.id,
+      parameters: [
+        { name: '/scan_planner_interactive_node.map.inflate_radius', value: 0.4, type: 'float64' },
+        { name: '/scan_planner_interactive_node.planner.max_vel', value: 1.0, type: 'float64' },
+      ],
+    });
+    await expect(queryPromise).resolves.toEqual({
+      values: {
+        '/scan_planner_interactive_node.map.inflate_radius': 0.4,
+        '/scan_planner_interactive_node.planner.max_vel': 1.0,
+      },
+      unavailableNodes: {},
+    });
+
+    await expect(source.setParameters('scan', { '/scan_planner_interactive_node.frames.planning': 'odom' }))
+      .rejects.toThrow('不允许在线修改');
+
+    const setPromise = source.setParameters('scan', { '/scan_planner_interactive_node.map.inflate_radius': 0.55 });
+    const setFrame = socket.sent.find((frame): frame is { op: string; id: string; parameters: unknown[] } =>
+      typeof frame === 'object' && frame !== null && 'op' in frame && frame.op === 'setParameters');
+    expect(setFrame?.parameters).toEqual([
+      { name: '/scan_planner_interactive_node.map.inflate_radius', value: 0.55, type: 'float64' },
+    ]);
+    socket.server({
+      op: 'parameterValues',
+      id: setFrame!.id,
+      parameters: [{ name: '/scan_planner_interactive_node.map.inflate_radius', value: 0.55, type: 'float64' }],
+    });
+    await vi.waitFor(() => {
+      const followUp = socket.sent.filter((frame): frame is { op: string; id: string } =>
+        typeof frame === 'object' && frame !== null && 'op' in frame && frame.op === 'getParameters');
+      expect(followUp.length).toBeGreaterThanOrEqual(2);
+    });
+    const followUpGet = socket.sent.filter((frame): frame is { op: string; id: string } =>
+      typeof frame === 'object' && frame !== null && 'op' in frame && frame.op === 'getParameters').at(-1)!;
+    socket.server({
+      op: 'parameterValues',
+      id: followUpGet.id,
+      parameters: [
+        { name: '/scan_planner_interactive_node.map.inflate_radius', value: 0.55, type: 'float64' },
+        { name: '/scan_planner_interactive_node.planner.max_vel', value: 1.0, type: 'float64' },
+      ],
+    });
+    await expect(setPromise).resolves.toMatchObject({
+      appliedKeys: ['/scan_planner_interactive_node.map.inflate_radius'],
+      rejectedKeys: [],
+      values: { '/scan_planner_interactive_node.map.inflate_radius': 0.55 },
+    });
+  } finally {
+    source.dispose();
   }
 });
 

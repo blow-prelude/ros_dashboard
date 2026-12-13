@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useUiStore } from '@/app/uiStore';
 import type { PlannerServerId } from '@/config/a2wPlannerConfig';
-import type { RobotDataSource } from '@/data/contracts';
+import type { PlannerParameterUpdateResult, RobotDataSource, RosParamScalar } from '@/data/contracts';
 import type { PlannerInspectorActions } from '@/features/tasks/A2wTaskPanel';
 
 export function usePlannerInspector(source: RobotDataSource): PlannerInspectorActions {
@@ -22,9 +22,11 @@ export function usePlannerInspector(source: RobotDataSource): PlannerInspectorAc
     return () => { unsubscribe(); reset(); };
   }, [source, clear]);
 
+  const supportsParams = source.liveProfile === 'a2w' || source.liveProfile === 'go2_sim';
+
   async function load(id: PlannerServerId) {
     requests.current.get(id)?.abort();
-    if (!source.queryParameters || source.liveProfile !== 'a2w' || source.getStatus() !== 'connected') {
+    if (!source.queryParameters || !supportsParams || source.getStatus() !== 'connected') {
       update(id, { result: null, loading: false });
       return;
     }
@@ -43,6 +45,34 @@ export function usePlannerInspector(source: RobotDataSource): PlannerInspectorAc
     }
   }
 
+  async function apply(
+    id: PlannerServerId,
+    updates: Readonly<Record<string, RosParamScalar>>,
+  ): Promise<PlannerParameterUpdateResult | null> {
+    if (!source.setParameters || !supportsParams || source.getStatus() !== 'connected') {
+      return null;
+    }
+    requests.current.get(id)?.abort();
+    const request = new AbortController();
+    requests.current.set(id, request);
+    try {
+      const outcome = await source.setParameters(id, updates, request.signal);
+      if (requests.current.get(id) === request) {
+        const previous = useUiStore.getState().plannerInspector[id].result;
+        update(id, {
+          result: {
+            values: { ...(previous?.values ?? {}), ...outcome.values },
+            unavailableNodes: previous?.unavailableNodes ?? {},
+          },
+          error: '',
+        });
+      }
+      return outcome;
+    } finally {
+      if (requests.current.get(id) === request) requests.current.delete(id);
+    }
+  }
+
   return {
     onPlannerSelection(id, selected) {
       if (selected === useUiStore.getState().plannerInspector[id].selected) return;
@@ -52,5 +82,6 @@ export function usePlannerInspector(source: RobotDataSource): PlannerInspectorAc
       if (selected) void load(id);
     },
     onPlannerRefresh(id) { void load(id); },
+    onPlannerApply(id, updates) { return apply(id, updates); },
   };
 }

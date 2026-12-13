@@ -220,4 +220,44 @@ describe('A2W planner overlay geometry', () => {
       { '/pct_planner.route_height_offset': 0.5, '/pct_planner.optimize_path': true }, pitchedContext))
       .toEqual({ status: 'disabled', shapes: [] });
   });
+
+  it('builds Go2 simulation SCAN Planner overlays from /scan_planner_interactive_node parameters', () => {
+    const go2Values = {
+      '/scan_planner_interactive_node.frames.planning': 'map',
+      '/scan_planner_interactive_node.frames.robot': 'body',
+      '/scan_planner_interactive_node.map.inflate_radius': 0.4,
+      '/scan_planner_interactive_node.map.double_cylinder_offset': 0.35,
+      '/scan_planner_interactive_node.map.inflation_z_up': 0.4,
+      '/scan_planner_interactive_node.map.inflation_z_down': 0.2,
+      '/scan_planner_interactive_node.map.x_size': 50,
+      '/scan_planner_interactive_node.map.y_size': 50,
+      '/scan_planner_interactive_node.map.z_size': 5,
+      '/scan_planner_interactive_node.map.ground_height': 0,
+      '/scan_planner_interactive_node.tracker.goal_tolerance': 0.35,
+      '/scan_planner_interactive_node.tracker.slow_down_distance': 1.0,
+    };
+    const go2Context = {
+      profileId: 'go2_sim' as const,
+      fixedFrame: 'map',
+      path: { frameId: 'map', points: [[0, 0, 0], [5, 2, 0.2]] as [number, number, number][] },
+      resolve: (target: string, from: string) => {
+        if (target === 'map' && from === 'body') {
+          return { translation: [1, 0, 0.3] as const, rotation: { x: 0, y: 0, z: 0, w: 1 } };
+        }
+        return undefined;
+      },
+    };
+    const dual = buildPlannerOverlay('scan_dual_cylinder', go2Values, go2Context);
+    expect(dual.shapes).toHaveLength(2);
+    expect(dual.shapes[0]).toMatchObject({ kind: 'cylinder', center: [1.35, 0, 0.3], radius: 0.4, zMin: expect.closeTo(0.1), zMax: 0.7 });
+
+    const rings = buildPlannerOverlay('scan_goal_rings', go2Values, go2Context);
+    expect(rings.shapes).toEqual([
+      { kind: 'ring', center: [5, 2, 0.2], radius: 0.35, accent: 'parking' },
+      { kind: 'ring', center: [5, 2, 0.2], radius: 1.0, accent: 'slowdown' },
+    ]);
+
+    const bbox = buildPlannerOverlay('scan_sliding_bbox', go2Values, go2Context);
+    expect(bbox.shapes).toEqual([{ kind: 'box', center: [1, 0, 2.5], size: [50, 50, 5] }]);
+  });
 });

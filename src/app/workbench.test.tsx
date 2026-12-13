@@ -64,7 +64,7 @@ describe('Workbench Phase 1 integration', () => {
     await user.selectOptions(screen.getByLabelText('Controller Server'), 'scan');
     await waitFor(() => expect(queryParameters).toHaveBeenCalledTimes(1));
     expect(queryParameters).toHaveBeenCalledWith('scan', expect.any(AbortSignal));
-    expect(await screen.findByText('0.22')).toBeInTheDocument();
+    expect(await screen.findByDisplayValue('0.22')).toBeInTheDocument();
     await user.click(screen.getByRole('switch', { name: '绘制 SCAN Planner' }));
     expect(queryParameters).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole('button', { name: '刷新 SCAN Planner 参数' }));
@@ -297,7 +297,7 @@ describe('Workbench Phase 1 integration', () => {
     expect(within(inspector).getByText('1 个话题 · 仿真')).toBeInTheDocument();
     expect(within(inspector).getByText(/\/fastlio2\/world_cloud \(9.6 Hz\)/)).toBeInTheDocument();
     expect(within(inspector).queryByText(/活跃示例/)).toBeNull();
-    expect(screen.getByRole('contentinfo')).toHaveTextContent('仿真 · 只读');
+    expect(screen.getByRole('contentinfo')).toHaveTextContent('仿真 · 实时');
     act(() => source.dispose());
   });
 

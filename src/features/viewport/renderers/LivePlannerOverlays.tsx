@@ -2,8 +2,9 @@ import { useEffect, useMemo, type RefObject } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { useUiStore } from '@/app/uiStore';
 import { A2W_PLANNER_SERVERS, type PlannerOverlayId, type PlannerOverlayStatus } from '@/config/a2wPlannerConfig';
-import { A2W_TOPICS } from '@/config/unitreeA2wConfig';
-import type { PathData, RobotDataSource, RosParamMap, SceneSnapshot, Transform3D } from '@/data/contracts';
+import { GO2_SIM_SCAN_OVERLAYS } from '@/config/go2SimPlannerConfig';
+import { LIVE_PROFILES } from '@/config/presetRegistry';
+import type { LiveProfileId, PathData, RobotDataSource, RosParamMap, SceneSnapshot, Transform3D } from '@/data/contracts';
 import { useDataSource } from '@/data/useDataSource';
 import { sameTransform } from '../liveSceneMath';
 import { buildPlannerOverlay } from '../plannerOverlayGeometry';
@@ -14,6 +15,7 @@ type Geometry = ReturnType<typeof buildPlannerOverlay>;
 type Statuses = Partial<Record<PlannerOverlayId, PlannerOverlayStatus>>;
 
 interface GeometryInput {
+  profileId: LiveProfileId;
   values: RosParamMap;
   path?: PathData;
   fixedFrame: string;
@@ -28,16 +30,19 @@ interface GeometryMemo extends GeometryInput {
   }[];
 }
 
-const entries = (['pct', 'scan'] as const).flatMap((server) =>
+const a2wEntries = (['pct', 'scan'] as const).flatMap((server) =>
   A2W_PLANNER_SERVERS[server].overlays.map((overlay) => ({ ...overlay, server })));
+const go2SimEntries = GO2_SIM_SCAN_OVERLAYS.map((overlay) => ({ ...overlay, server: 'scan' as const }));
 
 function resolveGeometry(id: PlannerOverlayId, input: GeometryInput, lookup: Lookup, last?: GeometryMemo): GeometryMemo {
-  if (last?.values === input.values && last.fixedFrame === input.fixedFrame && last.path === input.path
+  if (last?.profileId === input.profileId && last?.values === input.values
+      && last.fixedFrame === input.fixedFrame && last.path === input.path
       && last.dependencies.every(({ target, source, transform }) => sameTransform(lookup(target, source), transform))) {
     return last;
   }
   const dependencies: GeometryMemo['dependencies'] = [];
   const result = buildPlannerOverlay(id, input.values, {
+    profileId: input.profileId,
     fixedFrame: input.fixedFrame,
     path: input.path,
     resolve: (target, source) => {
@@ -64,7 +69,7 @@ interface Entry {
   drawn?: { result: Geometry; is2d: boolean };
 }
 
-const overlayIds = entries.map(({ id }) => id);
+const overlayIds = a2wEntries.map(({ id }) => id);
 
 function publishStatuses(statuses: Statuses) {
   const previous = useUiStore.getState().plannerOverlayStatuses;
@@ -85,16 +90,21 @@ function applyGeometry(entry: Entry, result: Geometry, is2d: boolean, transform:
 }
 
 interface LivePlannerOverlaysProps {
+  profileId: LiveProfileId;
   scene: RefObject<SceneSnapshot>;
   fixedFrame: string;
   resolve: Lookup;
 }
 
-export function LivePlannerOverlays({ scene, fixedFrame, resolve }: LivePlannerOverlaysProps) {
+export function LivePlannerOverlays({ profileId, scene, fixedFrame, resolve }: LivePlannerOverlaysProps) {
   const source = useDataSource();
-  const overlays = useMemo(() => entries.map((overlay) => ({
-    ...overlay, entry: { drawing: new PlannerOverlayDrawing(overlay.color) } as Entry,
-  })), []);
+  const overlays = useMemo(() => {
+    const list = profileId === 'go2_sim' ? go2SimEntries : a2wEntries;
+    return list.map((overlay) => ({
+      ...overlay, entry: { drawing: new PlannerOverlayDrawing(overlay.color) } as Entry,
+    }));
+  }, [profileId]);
+  const globalPathTopic = LIVE_PROFILES[profileId].globalPathTopic;
 
   useEffect(() => () => {
     for (const { entry } of overlays) entry.drawing.dispose();
@@ -103,7 +113,7 @@ export function LivePlannerOverlays({ scene, fixedFrame, resolve }: LivePlannerO
 
   useFrame(() => {
     const { plannerInspector, viewMode } = useUiStore.getState();
-    const path = scene.current?.paths[A2W_TOPICS.pct];
+    const path = scene.current?.paths[globalPathTopic];
     const connected = source.getStatus() === 'connected';
     const statuses: Statuses = {};
     const transforms = new Map<string, Transform3D | undefined>();
@@ -122,7 +132,12 @@ export function LivePlannerOverlays({ scene, fixedFrame, resolve }: LivePlannerO
         continue;
       }
 
-      entry.geometry = resolveGeometry(id, { fixedFrame, path, values: preferences.result.values }, lookup, entry.geometry);
+      entry.geometry = resolveGeometry(
+        id,
+        { profileId, fixedFrame, path, values: preferences.result.values },
+        lookup,
+        entry.geometry,
+      );
       const { result } = entry.geometry;
       if (result.status) statuses[id] = result.status;
       const visible = Boolean(result.transform && result.shapes.length);

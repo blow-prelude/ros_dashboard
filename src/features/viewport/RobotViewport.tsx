@@ -464,13 +464,13 @@ export function RobotViewport() {
     });
   }, [liveScene, source]);
 
-  const a2wLiveReady = liveScene && !localMap && profileId === 'a2w'
-    && connectedProfile && source.liveProfile === 'a2w' && status === 'connected';
-  const a2wGoalPicking = a2wLiveReady && activeTool === 'pick_goal';
+  const liveGoalReady = liveScene && !localMap && (profileId === 'a2w' || profileId === 'go2_sim')
+    && connectedProfile && source.liveProfile === profileId && status === 'connected';
+  const liveGoalPicking = liveGoalReady && activeTool === 'pick_goal';
   const demoPicking = !liveScene && !localMap && (activeTool === 'pick_initial' || activeTool === 'pick_goal');
-  const isPicking = demoPicking || a2wGoalPicking;
+  const isPicking = demoPicking || liveGoalPicking;
 
-  // Escape cancels pose picking in both demo and A2W live modes
+  // Escape cancels pose picking in both demo and live modes
   useEffect(() => {
     if (!isPicking) return undefined;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -482,9 +482,9 @@ export function RobotViewport() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isPicking, setActiveTool]);
 
-  // Safety resets for A2W live goal picking: disconnect, blur/hidden, and alignment loss
+  // Safety resets for live goal picking: disconnect, blur/hidden, and alignment loss
   useEffect(() => {
-    if (source.liveProfile !== 'a2w') return undefined;
+    if (source.liveProfile !== 'a2w' && source.liveProfile !== 'go2_sim') return undefined;
     if (status !== 'connected') {
       resetA2wGoalInteraction({ clearDraft: true, disarmQuickSend: true, clearFeedback: true });
     }
@@ -492,7 +492,7 @@ export function RobotViewport() {
   }, [source, status, resetA2wGoalInteraction]);
 
   useEffect(() => {
-    if (!a2wGoalPicking) return undefined;
+    if (!liveGoalPicking) return undefined;
     const disarm = () => resetA2wGoalInteraction();
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') disarm();
@@ -518,7 +518,7 @@ export function RobotViewport() {
       unsubTopics?.();
       unsubTelemetry();
     };
-  }, [a2wGoalPicking, source, resetA2wGoalInteraction, setA2wGoalFeedback]);
+  }, [liveGoalPicking, source, resetA2wGoalInteraction, setA2wGoalFeedback]);
 
   const pathLayer = layers.find((l): l is PathLayerConfig => l.kind === 'path');
   const activePath = pathLayer ? demoSnapshot?.paths[pathLayer.topic] : undefined;
@@ -601,15 +601,15 @@ export function RobotViewport() {
       {isPicking && (
         <div className="wb-viewport-pick-banner" role="status">
           {activeTool === 'pick_goal' ? (
-            <MapPin size={15} color={a2wGoalPicking && a2wGoalQuickSend ? 'var(--color-warning)' : 'var(--color-accent)'} />
+            <MapPin size={15} color={liveGoalPicking && a2wGoalQuickSend ? 'var(--color-warning)' : 'var(--color-accent)'} />
           ) : (
             <Target size={15} color="var(--color-accent)" />
           )}
           <span>
-            {a2wGoalPicking
+            {liveGoalPicking
               ? a2wGoalQuickSend
-                ? 'A2W 一键直发模式（单次武装）：左键单击点云直接发送目标，拖拽可调视角，按 Esc 取消'
-                : 'A2W 导航目标选点：左键单击点云/地图预览 3D 坐标，拖拽可调视角，按 Esc 取消'
+                ? '一键直发模式（单次武装）：左键单击点云直接发送目标，拖拽可调视角，按 Esc 取消'
+                : '导航目标选点：左键单击点云/地图预览 3D 坐标，拖拽可调视角，按 Esc 取消'
               : `${activeTool === 'pick_goal' ? '导航目标选点模式' : '初始位姿选点模式'}：单击地图定位置，拖动拉出朝向，按 Esc 取消`}
           </span>
         </div>

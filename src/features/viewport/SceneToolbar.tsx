@@ -10,7 +10,7 @@ import {
   Target,
 } from 'lucide-react';
 import { useUiStore, type ViewportTool } from '@/app/uiStore';
-import { WORKBENCH_PRESETS } from '@/config/presetRegistry';
+import { matchesLivePreset, WORKBENCH_PRESETS } from '@/config/presetRegistry';
 import { useDataSource } from '@/data/useDataSource';
 import { useDeviceStatus } from '@/features/connection/useDeviceStatus';
 import { MapTools } from './MapTools';
@@ -21,11 +21,12 @@ export function SceneToolbar() {
   const presetId = useUiStore((s) => s.presetId);
   const localMapOpen = useUiStore((s) => s.sceneView === 'local_map');
   const isDemoPick = !localMapOpen && source.mode === 'mock' && presetId === 'default';
-  const isA2wLive = !localMapOpen && source.mode === 'live' && source.liveProfile === 'a2w'
-    && WORKBENCH_PRESETS[presetId].liveProfile === 'a2w';
+  const isGoalLive = !localMapOpen && source.mode === 'live'
+    && (source.liveProfile === 'a2w' || source.liveProfile === 'go2_sim')
+    && matchesLivePreset(source.liveProfile, WORKBENCH_PRESETS[presetId].liveProfile);
   const canPickInitial = isDemoPick;
-  const canPickGoal = isDemoPick || (isA2wLive && status === 'connected');
-  const goalDisabledTitle = isA2wLive ? '请先连接 A2W 网关后再在地图上选点' : '当前视图仅供查看';
+  const canPickGoal = isDemoPick || (isGoalLive && status === 'connected');
+  const goalDisabledTitle = isGoalLive ? '请先连接网关后再在地图上选点' : '当前视图仅供查看';
   const layoutTier = useUiStore((s) => s.layoutTier);
   const viewMode = useUiStore((s) => s.sceneView === 'local_map' ? s.localMapViewMode : s.viewMode);
   const activeTool = useUiStore((s) => s.activeTool);
@@ -101,11 +102,11 @@ export function SceneToolbar() {
           className="wb-btn wb-btn-sm"
           data-active={activeTool === 'pick_goal'}
           disabled={!canPickGoal}
-          title={canPickGoal ? (isA2wLive ? '在 3D/2D 地图上点击拾取 A2W 导航目标点' : undefined) : goalDisabledTitle}
+          title={canPickGoal ? (isGoalLive ? '在 3D/2D 地图上点击拾取导航目标点' : undefined) : goalDisabledTitle}
           onClick={() => {
             const next = activeTool === 'pick_goal' ? 'pan' : 'pick_goal';
             setActiveTool(next);
-            if (next === 'pick_goal' && isA2wLive && layoutTier !== 'narrow' && !taskPanelOpen) {
+            if (next === 'pick_goal' && isGoalLive && layoutTier !== 'narrow' && !taskPanelOpen) {
               setTaskPanelOpen(true);
             }
           }}
